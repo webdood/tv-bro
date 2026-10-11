@@ -68,7 +68,7 @@ open class WebViewEx(context: Context, val callback: Callback, val jsInterface: 
         val WIDEVINE_UUID = UUID(-0x121074568629b532L,-0x5c37d8232ae2de13L)
     }
 
-    private var virtualCursorMode: Boolean = true
+    private var virtualCursorMode: Boolean = false
     private var genericInjects: String? = null
     private var webChromeClient_: WebChromeClient
     private var fullscreenViewCallback: WebChromeClient.CustomViewCallback? = null

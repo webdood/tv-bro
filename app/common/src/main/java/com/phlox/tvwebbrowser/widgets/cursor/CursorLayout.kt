@@ -43,7 +43,8 @@ class CursorLayout @JvmOverloads constructor(context: Context, attrs: AttributeS
         if (isInEditMode) {
             return
         }
-        setWillNotDraw(false)
+        // webdoodjarvis: default to direct-navigation (cursor OFF) so the D-pad reaches the page as keydowns
+        setWillNotDraw(true)
         cursorDrawerDelegate = CursorDrawerDelegate(context, this)
         cursorDrawerDelegate.init()
     }

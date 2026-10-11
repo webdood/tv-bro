@@ -18,7 +18,7 @@ import org.mozilla.geckoview.ScreenLength
 
 class GeckoViewWithVirtualCursor @JvmOverloads constructor(context: Context, attrs: AttributeSet? = null):
     GeckoViewEx(context, attrs) {
-    var virtualCursorMode: Boolean = true
+    var virtualCursorMode: Boolean = false
         set(value) {
             field = value
             dpadNavigationEventsAdapter.resetState()
