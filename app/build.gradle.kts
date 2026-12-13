@@ -34,7 +34,7 @@ android {
         getByName("debug") {
             // -PdebugNotDebuggable: a debug build ART runs at full speed, for the benchmarks of AdblockBenchActivity
             isDebuggable = !project.hasProperty("debugNotDebuggable")
-            applicationIdSuffix = ".dev"
+            // webdoodjarvis: no ".dev" suffix - debug builds install as com.webdood.webdoodjarvis, beside stock TV Bro
         }
         getByName("release") {
             isDebuggable = false
