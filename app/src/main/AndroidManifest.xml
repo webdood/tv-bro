@@ -1,9 +1,10 @@
 <?xml version="1.0" encoding="utf-8"?>
 <manifest xmlns:android="http://schemas.android.com/apk/res/android"
-    xmlns:tools="http://schemas.android.com/tools">
+    xmlns:tools="http://schemas.android.com/tools"
+    android:installLocation="auto">
+    <!-- installLocation: installed internally, but the user may move the app to a USB drive
+         formatted as internal storage (Fire TV and others have little internal space) -->
 
-    <uses-permission android:name="android.permission.INTERNET" />
-    <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
     <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
     <uses-permission android:name="android.permission.RECORD_AUDIO" />
     <uses-permission android:name="android.permission.MODIFY_AUDIO_SETTINGS" />
@@ -18,6 +19,8 @@
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_DATA_SYNC" />
     <uses-permission android:name="android.permission.QUERY_ALL_PACKAGES"
         tools:ignore="QueryAllPackagesPermission" />
+    <!-- the home screen channels of Android TV (see HomeChannels) -->
+    <uses-permission android:name="com.android.providers.tv.permission.WRITE_EPG_DATA" />
 
     <uses-feature
         android:name="android.hardware.touchscreen"
@@ -45,6 +48,26 @@
         android:required="false"/>
 
     <queries>
+        <!-- apps that open downloaded files and the Downloads folder (see DownloadFileActions) -->
+        <intent>
+            <action android:name="android.intent.action.VIEW" />
+            <data android:mimeType="*/*" />
+        </intent>
+        <intent>
+            <action android:name="android.intent.action.VIEW_DOWNLOADS" />
+        </intent>
+        <!-- the picker of a folder for downloads (see DownloadFolder) -->
+        <intent>
+            <action android:name="android.intent.action.OPEN_DOCUMENT_TREE" />
+        </intent>
+        <intent>
+            <action android:name="android.intent.action.INSTALL_PACKAGE" />
+            <data android:mimeType="application/vnd.android.package-archive" />
+        </intent>
+        <intent>
+            <action android:name="android.intent.action.SEND" />
+            <data android:mimeType="*/*" />
+        </intent>
         <intent>
             <action android:name="android.intent.action.VIEW" />
             <data android:scheme="https" />
@@ -65,27 +88,26 @@
     <application
         android:name=".TVBro"
         android:allowBackup="true"
+        android:fullBackupContent="@xml/backup_rules"
+        android:dataExtractionRules="@xml/data_extraction_rules"
         android:hardwareAccelerated="true"
-        android:icon="@drawable/ic_launcher"
+        android:icon="@mipmap/ic_launcher"
         android:label="@string/app_name"
         android:largeHeap="true"
         android:supportsRtl="true"
         android:usesCleartextTraffic="true"
-        android:screenOrientation="sensor"
+        android:networkSecurityConfig="@xml/network_security_config"
         android:theme="@style/AppTheme"
-        android:requestLegacyExternalStorage="true"
-        tools:ignore="DiscouragedApi" >
+        android:requestLegacyExternalStorage="true" >
         <activity
             android:name=".activity.main.MainActivity"
-            android:banner="@drawable/banner"
-            android:icon="@drawable/ic_launcher"
+            android:banner="@mipmap/banner"
+            android:icon="@mipmap/ic_launcher"
             android:label="@string/app_name_short"
             android:launchMode="singleTask"
-            android:configChanges="uiMode|keyboard|keyboardHidden|navigation"
-            android:screenOrientation="sensorLandscape"
-            android:logo="@drawable/banner"
-            android:exported="true"
-            tools:ignore="DiscouragedApi">
+            android:configChanges="uiMode|keyboard|keyboardHidden|navigation|orientation|screenSize|screenLayout|smallestScreenSize"
+            android:logo="@mipmap/banner"
+            android:exported="true">
             <intent-filter>
                 <action android:name="android.intent.action.MAIN" />
 
@@ -106,28 +128,17 @@
                 <data android:scheme="https" />
             </intent-filter>
         </activity>
-        <activity
-            android:name=".activity.history.HistoryActivity"
-            android:configChanges="keyboard|keyboardHidden|screenLayout|screenSize|orientation"
-            android:screenOrientation="behind"
-            android:windowSoftInputMode="adjustResize"
-            tools:ignore="DiscouragedApi" />
-
-        <activity android:name=".activity.downloads.DownloadsActivity"
-            android:configChanges="keyboard|keyboardHidden|screenLayout|screenSize|orientation"
-            android:screenOrientation="behind"
-            android:windowSoftInputMode="adjustResize"
-            tools:ignore="DiscouragedApi"/>
-
-        <activity android:name=".activity.IncognitoModeMainActivity"
-            android:process=":incognito"
+        <!-- the built-in player in a picture-in-picture window (see PictureInPicturePlayback): a task of its own,
+             so the browser stays usable behind it and closing the window leaves the browser alone -->
+        <activity android:name=".activity.PictureInPictureActivity"
             android:exported="false"
-            android:icon="@drawable/ic_launcher"
-            android:label="@string/app_name_short"
-            android:screenOrientation="sensorLandscape"
             android:launchMode="singleTask"
-            android:configChanges="uiMode"
-            tools:ignore="DiscouragedApi" />
+            android:taskAffinity="${applicationId}.pip"
+            android:excludeFromRecents="true"
+            android:resizeableActivity="true"
+            android:supportsPictureInPicture="${pictureInPicture}"
+            android:theme="@style/Theme.TVBro.PictureInPicture"
+            android:configChanges="uiMode|keyboard|keyboardHidden|navigation|orientation|screenSize|screenLayout|smallestScreenSize" />
 
         <meta-data
             android:name="android.webkit.WebView.MetricsOptOut"
@@ -147,5 +158,20 @@
                 android:name="android.support.FILE_PROVIDER_PATHS"
                 android:resource="@xml/provider_paths"/>
         </provider>
+
+        <!-- the posters of the home screen channels, read by the launcher (see ChannelPostersProvider) -->
+        <provider
+            android:name=".channels.ChannelPostersProvider"
+            android:authorities="${applicationId}.channelposters"
+            android:exported="true"
+            tools:ignore="ExportedContentProvider" />
+        <!-- a tile of the downloads channel of the home screen opens its file (see ChannelLaunchActivity) -->
+        <activity
+            android:name=".channels.ChannelLaunchActivity"
+            android:exported="true"
+            android:excludeFromRecents="true"
+            android:noHistory="true"
+            android:taskAffinity=""
+            android:theme="@android:style/Theme.Translucent.NoTitleBar" />
     </application>
 </manifest>

@@ -1,22 +1,23 @@
 package com.phlox.tvwebbrowser.singleton
 
+import android.content.Context
+import androidx.annotation.VisibleForTesting
 import androidx.room.Database
 import androidx.room.Room
 import androidx.room.RoomDatabase
 import androidx.room.TypeConverters
 import androidx.room.migration.Migration
 import androidx.sqlite.db.SupportSQLiteDatabase
-import com.phlox.tvwebbrowser.TVBro
 import com.phlox.tvwebbrowser.model.*
 import com.phlox.tvwebbrowser.model.dao.*
 import com.phlox.tvwebbrowser.model.util.Converters
 
 @Database(entities = [
     Download::class, FavoriteItem::class,
-    HistoryItem::class, WebTabState::class,
+    HistoryItem::class, TabEntity::class,
     HostConfig::class
                      ],
-    version = 19/*, exportSchema = true*/)
+    version = 32, exportSchema = true)
 @TypeConverters(Converters::class)
 abstract class AppDatabase : RoomDatabase() {
     abstract fun downloadDao(): DownloadDao
@@ -159,6 +160,145 @@ abstract class AppDatabase : RoomDatabase() {
             }
         }
 
+        private val MIGRATION_19_20 = object : Migration(19, 20) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                //drops the unused wv_state column (DROP COLUMN needs SQLite 3.35+, so the table is recreated)
+                val columns = "`id`, `url`, `title`, `selected`, `thumbnailHash`, `faviconHash`, `incognito`, " +
+                        "`position`, `wv_state_file`, `adblock`, `scale`"
+                db.execSQL("CREATE TABLE IF NOT EXISTS `tabs_new` (`id` INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL, " +
+                        "`url` TEXT NOT NULL, `title` TEXT NOT NULL, `selected` INTEGER NOT NULL, `thumbnailHash` TEXT, " +
+                        "`faviconHash` TEXT, `incognito` INTEGER NOT NULL, `position` INTEGER NOT NULL, " +
+                        "`wv_state_file` TEXT, `adblock` INTEGER, `scale` REAL)")
+                db.execSQL("INSERT INTO `tabs_new` ($columns) SELECT $columns FROM `tabs`")
+                db.execSQL("DROP TABLE `tabs`")
+                db.execSQL("ALTER TABLE `tabs_new` RENAME TO `tabs`")
+            }
+        }
+
+        private val MIGRATION_20_21 = object : Migration(20, 21) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                //drops the never filled faviconHash and the never read scale columns
+                val columns = "`id`, `url`, `title`, `selected`, `thumbnailHash`, `incognito`, " +
+                        "`position`, `wv_state_file`, `adblock`"
+                db.execSQL("CREATE TABLE IF NOT EXISTS `tabs_new` (`id` INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL, " +
+                        "`url` TEXT NOT NULL, `title` TEXT NOT NULL, `selected` INTEGER NOT NULL, `thumbnailHash` TEXT, " +
+                        "`incognito` INTEGER NOT NULL, `position` INTEGER NOT NULL, `wv_state_file` TEXT, `adblock` INTEGER)")
+                db.execSQL("INSERT INTO `tabs_new` ($columns) SELECT $columns FROM `tabs`")
+                db.execSQL("DROP TABLE `tabs`")
+                db.execSQL("ALTER TABLE `tabs_new` RENAME TO `tabs`")
+            }
+        }
+
+        private val MIGRATION_21_22 = object : Migration(21, 22) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                //drops the never read favicon and incognito columns of the history
+                val columns = "`id`, `time`, `title`, `url`"
+                db.execSQL("CREATE TABLE IF NOT EXISTS `history_new` (`id` INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL, " +
+                        "`time` INTEGER NOT NULL, `title` TEXT NOT NULL, `url` TEXT NOT NULL)")
+                db.execSQL("INSERT INTO `history_new` ($columns) SELECT $columns FROM `history`")
+                db.execSQL("DROP TABLE `history`")
+                db.execSQL("ALTER TABLE `history_new` RENAME TO `history`")
+                db.execSQL("CREATE INDEX IF NOT EXISTS `history_time_idx` ON `history` (`time`)")
+                db.execSQL("CREATE INDEX IF NOT EXISTS `history_title_idx` ON `history` (`title`)")
+                db.execSQL("CREATE INDEX IF NOT EXISTS `history_url_idx` ON `history` (`url`)")
+            }
+        }
+
+        private val MIGRATION_22_23 = object : Migration(22, 23) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                //ads blocking becomes a setting of the host
+                db.execSQL("ALTER TABLE `hosts` ADD `adblock` INTEGER")
+                //and the setting of tabs is dropped (it is not carried over to their hosts)
+                val columns = "`id`, `url`, `title`, `selected`, `thumbnailHash`, `incognito`, " +
+                        "`position`, `wv_state_file`"
+                db.execSQL("CREATE TABLE IF NOT EXISTS `tabs_new` (`id` INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL, " +
+                        "`url` TEXT NOT NULL, `title` TEXT NOT NULL, `selected` INTEGER NOT NULL, `thumbnailHash` TEXT, " +
+                        "`incognito` INTEGER NOT NULL, `position` INTEGER NOT NULL, `wv_state_file` TEXT)")
+                db.execSQL("INSERT INTO `tabs_new` ($columns) SELECT $columns FROM `tabs`")
+                db.execSQL("DROP TABLE `tabs`")
+                db.execSQL("ALTER TABLE `tabs_new` RENAME TO `tabs`")
+            }
+        }
+
+        private val MIGRATION_23_24 = object : Migration(23, 24) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                //the state of a download gets its own column instead of the negative sizes
+                db.execSQL("ALTER TABLE `downloads` ADD `status` INTEGER NOT NULL DEFAULT ${Download.Status.DONE}")
+                db.execSQL("UPDATE `downloads` SET `status` = ${Download.Status.FAILED} WHERE `size` = -2")
+                db.execSQL("UPDATE `downloads` SET `status` = ${Download.Status.CANCELLED} WHERE `size` = -3")
+                db.execSQL("UPDATE `downloads` SET `size` = 0 WHERE `size` < 0")
+                //what is needed to show, resume and repeat a download
+                db.execSQL("ALTER TABLE `downloads` ADD `mime_type` TEXT")
+                db.execSQL("ALTER TABLE `downloads` ADD `referer` TEXT")
+                db.execSQL("ALTER TABLE `downloads` ADD `user_agent` TEXT")
+                db.execSQL("ALTER TABLE `downloads` ADD `error` TEXT")
+                db.execSQL("ALTER TABLE `downloads` ADD `etag` TEXT")
+                db.execSQL("ALTER TABLE `downloads` ADD `last_modified` TEXT")
+                db.execSQL("ALTER TABLE `downloads` ADD `resumable` INTEGER NOT NULL DEFAULT 0")
+            }
+        }
+
+        private val MIGRATION_24_25 = object : Migration(24, 25) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                //the phones and TVs of the sync
+                db.execSQL("CREATE TABLE IF NOT EXISTS `paired_devices` (`id` INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL, " +
+                        "`pairing_id` TEXT NOT NULL, `peer_id` TEXT NOT NULL, `kind` INTEGER NOT NULL, `name` TEXT NOT NULL, " +
+                        "`wrapped_key` TEXT NOT NULL, `host` TEXT, `port` INTEGER NOT NULL, `created_at` INTEGER NOT NULL, " +
+                        "`last_seen_at` INTEGER NOT NULL)")
+                db.execSQL("CREATE UNIQUE INDEX IF NOT EXISTS `paired_devices_pairing_idx` ON `paired_devices` (`pairing_id`)")
+            }
+        }
+
+        private val MIGRATION_25_26 = object : Migration(25, 26) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                //the site view (desktop or mobile) becomes a setting of the host
+                db.execSQL("ALTER TABLE `hosts` ADD `desktop_view` INTEGER")
+            }
+        }
+
+        private val MIGRATION_26_27 = object : Migration(26, 27) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                //the player of fullscreen videos (built-in or the site's) becomes a setting of the host
+                db.execSQL("ALTER TABLE `hosts` ADD `built_in_player` INTEGER")
+            }
+        }
+
+        private val MIGRATION_27_28 = object : Migration(27, 28) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                //downloads of video streams (HLS) keep what they download
+                db.execSQL("ALTER TABLE `downloads` ADD `stream` TEXT")
+            }
+        }
+
+        private val MIGRATION_28_29 = object : Migration(28, 29) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                //the pairings of the phone sync of 3.0 betas: sending to the TV needs none
+                db.execSQL("DROP TABLE IF EXISTS `paired_devices`")
+            }
+        }
+
+        private val MIGRATION_29_30 = object : Migration(29, 30) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                //the zoom of pages becomes a setting of the host
+                db.execSQL("ALTER TABLE `hosts` ADD `page_zoom` INTEGER")
+            }
+        }
+
+        private val MIGRATION_30_31 = object : Migration(30, 31) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                //the downloads of the kids profile
+                db.execSQL("ALTER TABLE `downloads` ADD `kids` INTEGER NOT NULL DEFAULT 0")
+            }
+        }
+
+        private val MIGRATION_31_32 = object : Migration(31, 32) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                //the sites a parent lets in through the site filter of the kids profile
+                db.execSQL("ALTER TABLE `hosts` ADD `allowed_at` INTEGER")
+                db.execSQL("ALTER TABLE `hosts` ADD `allowed_until` INTEGER")
+            }
+        }
+
         private fun createHostsTable(db: SupportSQLiteDatabase) {
             db.execSQL("CREATE TABLE IF NOT EXISTS `hosts` (`host_name` TEXT NOT NULL, `id` INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL, `popup_block_level` INTEGER)")
             db.execSQL("CREATE UNIQUE INDEX IF NOT EXISTS `hosts_name_idx` ON `hosts` (`host_name`)")
@@ -196,17 +336,33 @@ abstract class AppDatabase : RoomDatabase() {
             db.execSQL("CREATE INDEX downloads_filename_idx ON downloads(filename);")
         }
 
-        val db: AppDatabase by lazy {
-            Room.databaseBuilder(
-                TVBro.instance,
-                AppDatabase::class.java, "main.db"
-            ).addMigrations(
-                MIGRATION_1_2, MIGRATION_4_5, MIGRATION_5_6, MIGRATION_6_8, MIGRATION_8_9,
-                MIGRATION_9_10, MIGRATION_10_11, MIGRATION_11_12, MIGRATION_12_13, MIGRATION_13_14,
-                MIGRATION_14_15, MIGRATION_15_16, MIGRATION_16_17, MIGRATION_17_18, MIGRATION_18_19
-            )
-            .allowMainThreadQueries()
+        const val DATABASE_NAME = "main.db"
+        /** The database of the kids profile (see `AppContainer`) */
+        const val KIDS_DATABASE_NAME = "kids.db"
+
+        internal val MIGRATIONS = arrayOf(
+            MIGRATION_1_2, MIGRATION_4_5, MIGRATION_5_6, MIGRATION_6_8, MIGRATION_8_9,
+            MIGRATION_9_10, MIGRATION_10_11, MIGRATION_11_12, MIGRATION_12_13, MIGRATION_13_14,
+            MIGRATION_14_15, MIGRATION_15_16, MIGRATION_16_17, MIGRATION_17_18, MIGRATION_18_19,
+            MIGRATION_19_20, MIGRATION_20_21, MIGRATION_21_22, MIGRATION_22_23, MIGRATION_23_24,
+            MIGRATION_24_25, MIGRATION_25_26, MIGRATION_26_27, MIGRATION_27_28, MIGRATION_28_29,
+            MIGRATION_29_30, MIGRATION_30_31, MIGRATION_31_32
+        )
+
+        /** Queries on the main thread are not allowed: the repositories suspend */
+        fun create(context: Context, name: String = DATABASE_NAME): AppDatabase =
+            Room.databaseBuilder(context.applicationContext, AppDatabase::class.java, name)
+                .addMigrations(*MIGRATIONS)
                 .build()
+
+        @Volatile
+        internal var instanceForTests: AppDatabase? = null
+            private set
+
+        /** Replaces the database of `AppContainer` */
+        @VisibleForTesting
+        internal fun setInstanceForTests(db: AppDatabase?) {
+            instanceForTests = db
         }
     }
 }

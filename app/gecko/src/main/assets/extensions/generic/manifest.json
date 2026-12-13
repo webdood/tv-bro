@@ -14,20 +14,15 @@
         "*://*/*"
       ],
       "js": [
+        "page_videos.js",
+        "media_controls.js",
+        "element_hiding.js",
+        "page_zoom.js",
         "content.js"
       ],
       "run_at": "document_start",
-      "all_frames": true
-    },
-    {
-      "matches": [
-        "https://tvbro.phlox.dev/appcontent/home/*",
-        "*://*/appcontent/home/*"
-      ],
-      "js": [
-        "home.js"
-      ],
-      "run_at": "document_start"
+      "all_frames": true,
+      "match_about_blank": true
     }
   ],
   "background": {

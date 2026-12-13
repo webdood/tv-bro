@@ -15,35 +15,55 @@ on:
           - release
           - pre-release
 
+permissions: {}
+
 jobs:
   build:
     runs-on: ubuntu-latest
+    permissions:
+      contents: write # the release and its tag
     steps:
-      - uses: actions/checkout@v4
+      - name: Check the partner ID of Qwant
+        env:
+          QWANT_CLIENT_ID: ${{ secrets.QWANT_CLIENT_ID }}
+        run: |
+          if [ -z "$QWANT_CLIENT_ID" ]; then
+            echo "::error::The secret QWANT_CLIENT_ID is not set: releases must carry the partner ID of Qwant"
+            exit 1
+          fi
 
-      - uses: actions/setup-java@v4
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-java@v6
         with:
           java-version: '21'
           distribution: 'temurin'
 
       - name: Decode keystore
-        run: echo "${{ secrets.KEYSTORE_BASE64 }}" | base64 -d > keystore.jks
+        run: echo "${{ secrets.KEYSTORE_GI_BASE64 }}" | base64 -d > keystore_gi.jks
 
       - name: Build GeckoIncluded
         run: ./gradlew assembleGenericGeckoIncludedRelease -PenableAbiSplits
         env:
-          KEYSTORE_PATH: ${{ github.workspace }}/keystore.jks
+          KEYSTORE_PATH: ${{ github.workspace }}/keystore_gi.jks
           KEYSTORE_PASSWORD: ${{ secrets.KEYSTORE_PASSWORD }}
           KEY_ALIAS: ${{ secrets.KEY_ALIAS }}
           KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
+          QWANT_CLIENT_ID: ${{ secrets.QWANT_CLIENT_ID }}
+
+      - name: Decode keystore2
+        run: echo "${{ secrets.KEYSTORE_BASE64 }}" | base64 -d > keystore_ge.jks
 
       - name: Build GeckoExcluded
         run: ./gradlew assembleGenericGeckoExcludedRelease
         env:
-          KEYSTORE_PATH: ${{ github.workspace }}/keystore.jks
+          KEYSTORE_PATH: ${{ github.workspace }}/keystore_ge.jks
           KEYSTORE_PASSWORD: ${{ secrets.KEYSTORE_PASSWORD }}
           KEY_ALIAS: ${{ secrets.KEY_ALIAS }}
           KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
+          QWANT_CLIENT_ID: ${{ secrets.QWANT_CLIENT_ID }}
 
       - name: Rename artifacts
         run: |
@@ -55,7 +75,7 @@ jobs:
           done
 
       - name: Create release
-        uses: softprops/action-gh-release@v2
+        uses: softprops/action-gh-release@v3
         with:
           tag_name: v${{ inputs.version }}
           name: v${{ inputs.version }}

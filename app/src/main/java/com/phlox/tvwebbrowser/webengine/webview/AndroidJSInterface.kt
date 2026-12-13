@@ -1,23 +1,15 @@
 package com.phlox.tvwebbrowser.webengine.webview
 
-import android.net.http.SslError
 import android.webkit.JavascriptInterface
 import com.phlox.tvwebbrowser.AppContext
 import com.phlox.tvwebbrowser.Config
-import com.phlox.tvwebbrowser.R
 import com.phlox.tvwebbrowser.TVBro
-import com.phlox.tvwebbrowser.model.Download
-import com.phlox.tvwebbrowser.utils.DownloadUtils
+import com.phlox.tvwebbrowser.webengine.WebEngineCallbacks
 import org.json.JSONArray
+import org.json.JSONObject
 
 
 class AndroidJSInterface(private val webEngine: WebViewWebEngine) {
-    @JavascriptInterface
-    fun currentUrl(): String {
-        if (!webEngine.tab.url.startsWith(WebViewEx.INTERNAL_SCHEME)) return ""
-        return webEngine.tab.url
-    }
-
     @JavascriptInterface
     fun reloadWithSslTrust() {
         val callback = webEngine.callback ?: return
@@ -30,46 +22,40 @@ class AndroidJSInterface(private val webEngine: WebViewWebEngine) {
     }
 
     @JavascriptInterface
-    fun getStringByName(name: String): String {
-        val ctx = TVBro.instance
-        //val resId = ctx.resources.getIdentifier(name, "string", ctx.packageName)
-        //return ctx.getString(resId)
-        when (name) {
-            "connection_isnt_secure" -> return ctx.getString(R.string.connection_isnt_secure)
-            "hostname" -> return ctx.getString(R.string.hostname)
-            "err_desk" -> return ctx.getString(R.string.err_desk)
-            "details" -> return ctx.getString(R.string.details)
-            "back_to_safety" -> return ctx.getString(R.string.back_to_safety)
-            "go_im_aware" -> return ctx.getString(R.string.go_im_aware)
-            else -> return ""
-        }
-    }
-
-    @JavascriptInterface
     fun startVoiceSearch() {
-        if (!isHomePage()) return
-        val callback = webEngine.callback ?: return
-        callback.getActivity().runOnUiThread { callback.initiateVoiceSearch() }
+        onHomePage { callback -> callback.initiateVoiceSearch() }
     }
 
     @JavascriptInterface
     fun setSearchEngine(engine: String, customSearchEngineURL: String) {
-        if (!isHomePage()) return
-        AppContext.provideConfig().searchEngineURL.value = customSearchEngineURL
+        onHomePage {
+            val cfg = AppContext.provideConfig()
+            //a setting of the app: the kids profile changes none, and the page shows the engine again
+            if (!AppContext.kidsProfile) {
+                cfg.setSearchEngine(Config.searchEngineUrlOfHomePage(engine, customSearchEngineURL))
+            }
+            //the page searches with the address it keeps: the one of the app has the partner ID of Qwant
+            val name = JSONObject.quote(cfg.guessSearchEngineName())
+            val url = JSONObject.quote(cfg.searchEngineURL.value)
+            webEngine.evaluateJavascript("applySearchEngine($name, $url)")
+        }
     }
 
     @JavascriptInterface
     fun onEditBookmark(index: Int) {
-        if (!isHomePage()) return
-        val callback = webEngine.callback ?: return
-        callback.getActivity().runOnUiThread { callback.onEditHomePageBookmarkSelected(index) }
+        onHomePage { callback -> callback.onEditHomePageBookmarkSelected(index) }
+    }
+
+    /** The page reports where its search bar is (device pixels of the view) */
+    @JavascriptInterface
+    fun onHomePageLoaded(searchBarX: Int, searchBarY: Int) {
+        onHomePageLoaded()
+        onHomePage { callback -> callback.onHomePageSearchBarLocated(searchBarX, searchBarY) }
     }
 
     @JavascriptInterface
     fun onHomePageLoaded() {
-        if (!isHomePage()) return
-        val callback = webEngine.callback ?: return
-        callback.getActivity().runOnUiThread {
+        onHomePage { callback ->
             val cfg = AppContext.provideConfig()
             val jsArr = JSONArray()
             for (item in callback.getHomePageLinks()) {
@@ -83,39 +69,22 @@ class AndroidJSInterface(private val webEngine: WebViewWebEngine) {
         }
     }
 
-    @JavascriptInterface
-    fun lastSSLError(getDetails: Boolean): String {
-        val lastSSLError = (webEngine.getView() as? WebViewEx)?.lastSSLError ?: return "unknown"
-        return if (getDetails) {
-            lastSSLError.toString()
-        } else {
-            when (lastSSLError.primaryError) {
-                SslError.SSL_EXPIRED -> TVBro.instance.getString(R.string.ssl_expired)
-                SslError.SSL_IDMISMATCH -> TVBro.instance.getString(R.string.ssl_idmismatch)
-                SslError.SSL_DATE_INVALID -> TVBro.instance.getString(R.string.ssl_date_invalid)
-                SslError.SSL_INVALID -> TVBro.instance.getString(R.string.ssl_invalid)
-                else -> "unknown"
-            }
+    /**
+     * Runs [action] on the main thread if the page of the view is the home page. Calls of the page come on a
+     * thread of WebView, and a page loaded from the cache (going back to it while another page loads) calls
+     * before the main thread has its onPageStarted, so `tab.url` still had the page before it then. The url of
+     * the view is the page that committed.
+     */
+    private inline fun onHomePage(crossinline action: (WebEngineCallbacks) -> Unit) {
+        val callback = webEngine.callback ?: return
+        callback.getActivity().runOnUiThread {
+            val current = webEngine.callback ?: return@runOnUiThread
+            if (isHomePage()) action(current)
         }
     }
 
-    @JavascriptInterface
-    fun takeBlobDownloadData(base64BlobData: String, fileName: String?, url: String, mimetype: String) {
-        val callback = webEngine.callback ?: return
-        val finalFileName = fileName ?: DownloadUtils.guessFileName(url, null, mimetype)
-        callback.onDownloadRequested(url, "",
-                finalFileName, "TV Bro",
-            mimetype, Download.OperationAfterDownload.NOP, base64BlobData)
-    }
-
-    @JavascriptInterface
-    fun markBookmarkRecommendationAsUseful(bookmarkOrder: Int) {
-        if (!isHomePage()) return
-        val callback = webEngine.callback ?: return
-        callback.getActivity().runOnUiThread { callback.markBookmarkRecommendationAsUseful(bookmarkOrder) }
-    }
-
     private fun isHomePage(): Boolean {
-        return webEngine.tab.url == Config.HOME_PAGE_URL || webEngine.tab.url == Config.HOME_URL_ALIAS
+        val url = webEngine.url ?: webEngine.tab.url
+        return url == Config.HOME_PAGE_URL || url == Config.HOME_URL_ALIAS
     }
 }

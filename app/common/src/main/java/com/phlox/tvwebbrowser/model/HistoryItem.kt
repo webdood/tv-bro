@@ -17,24 +17,7 @@ class HistoryItem {
     var time: Long = 0
     var title: String = ""
     var url: String = ""
-    var favicon: String? = null
-    @Deprecated("Not used anymore")
-    var incognito: Boolean? = null
 
-    @Ignore
-    var isDateHeader = false//used for displaying date headers inside list view
-    @Ignore
-    var selected = false
     @Ignore
     var saved = false
-
-    companion object {
-
-        fun createDateHeaderInfo(time: Long): HistoryItem {
-            val hi = HistoryItem()
-            hi.time = time
-            hi.isDateHeader = true
-            return hi
-        }
-    }
 }

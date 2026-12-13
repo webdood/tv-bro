@@ -2,7 +2,6 @@ package com.phlox.tvwebbrowser.activity.main.view
 
 import android.animation.ObjectAnimator
 import android.animation.ValueAnimator
-import android.app.AlertDialog
 import android.content.Context
 import android.os.Handler
 import android.os.Looper
@@ -14,14 +13,17 @@ import android.view.animation.AccelerateInterpolator
 import android.view.animation.OvershootInterpolator
 import android.widget.CheckBox
 import android.widget.FrameLayout
+import androidx.activity.OnBackPressedCallback
+import androidx.appcompat.app.AlertDialog
 import com.phlox.tvwebbrowser.AppContext
 import com.phlox.tvwebbrowser.R
 import com.phlox.tvwebbrowser.databinding.ViewCursorMenuBinding
 import com.phlox.tvwebbrowser.utils.dip2px
-import com.phlox.tvwebbrowser.model.WebTabState
-import com.phlox.tvwebbrowser.webengine.WebEngineWindowProviderCallback
+import com.phlox.tvwebbrowser.model.BrowserTab
+import com.phlox.tvwebbrowser.webengine.EngineUiHost
+import com.phlox.tvwebbrowser.webengine.virtualCursor
 import com.phlox.tvwebbrowser.widgets.cursor.CursorDrawerDelegate
-import com.phlox.tvwebbrowser.utils.BackNavigationEventsAdapter
+import com.phlox.tvwebbrowser.widgets.cursor.PointerMode
 
 class CursorMenuView @JvmOverloads constructor(
     context: Context, attrs: AttributeSet? = null, defStyleAttr: Int = 0
@@ -32,6 +34,20 @@ class CursorMenuView @JvmOverloads constructor(
     private var menuContext: MenuContext? = null
     private var handler = Handler(Looper.getMainLooper())
     private var lastShowTime = 0L
+    private var openAnimator: ValueAnimator? = null
+
+    /**
+     * Zooms the page of the tab in (true) or out, set by the shell: past the steps of the engine's own zoom it
+     * changes the zoom of the page (see BrowserController.zoomOut)
+     */
+    var onZoom: ((tab: BrowserTab, zoomIn: Boolean) -> Unit)? = null
+
+    /** Closes the menu on Back while it is shown */
+    val backCallback = object : OnBackPressedCallback(false) {
+        override fun handleOnBackPressed() {
+            close(CloseAnimation.ROTATE_OUT)
+        }
+    }
 
     init {
         vb.btnGrabMode.setOnClickListener {
@@ -79,7 +95,7 @@ class CursorMenuView @JvmOverloads constructor(
         vb.btnZoomIn.setOnFocusChangeListener { _, hasFocus ->
             if (hasFocus) {
                 postDelayed({
-                    menuContext?.tab?.webEngine?.zoomIn()
+                    menuContext?.tab?.let { onZoom?.invoke(it, true) }
                     vb.btnGrabMode.requestFocus()
                 }, 100)
             }
@@ -87,7 +103,7 @@ class CursorMenuView @JvmOverloads constructor(
         vb.btnZoomOut.setOnFocusChangeListener { _, hasFocus ->
             if (hasFocus) {
                 postDelayed({
-                    menuContext?.tab?.webEngine?.zoomOut()
+                    menuContext?.tab?.let { onZoom?.invoke(it, false) }
                     vb.btnGrabMode.requestFocus()
                 }, 100)
             }
@@ -95,8 +111,8 @@ class CursorMenuView @JvmOverloads constructor(
     }
 
     fun show(
-        tab: WebTabState,
-        windowProvider: WebEngineWindowProviderCallback,
+        tab: BrowserTab,
+        windowProvider: EngineUiHost,
         cursorDrawerDelegate: CursorDrawerDelegate,
         baseUri: String?,
         linkUri: String?,
@@ -105,8 +121,7 @@ class CursorMenuView @JvmOverloads constructor(
         altText: String?,
         textContent: String?,
         x: Int,
-        y: Int,
-        backNavigationEventsAdapter: BackNavigationEventsAdapter
+        y: Int
     ) {
         Log.d("CursorMenuView", "show: $baseUri, $linkUri, $srcUri, $title, $altText, $textContent, x=$x, y=$y")
         val now = System.currentTimeMillis()
@@ -115,11 +130,16 @@ class CursorMenuView @JvmOverloads constructor(
         }
         lastShowTime = now
         this.menuContext = MenuContext(tab, windowProvider, cursorDrawerDelegate,
-            baseUri, linkUri, srcUri, title, altText, textContent, x, y, backNavigationEventsAdapter)
+            baseUri, linkUri, srcUri, title, altText, textContent, x, y)
+        // the grab mode of a mouse scrolls, that of a finger drags
+        vb.btnGrabMode.setImageResource(
+            if (cursorDrawerDelegate.pointerMode == PointerMode.MOUSE) R.drawable.ic_scroll_mode else R.drawable.ic_grab_mode
+        )
         visibility = VISIBLE
+        backCallback.isEnabled = true
         handler.postDelayed( {
             vb.btnGrabMode.requestFocus()
-            tab.webEngine.getCursorDrawerDelegate()?.hideCursor()
+            tab.webEngine.virtualCursor?.getCursorDrawerDelegate()?.hideCursor()
         }, 100)
         //set position
         val params = layoutParams as ViewGroup.MarginLayoutParams
@@ -127,28 +147,34 @@ class CursorMenuView @JvmOverloads constructor(
         params.topMargin = y - vb.root.height / 2
         layoutParams = params
 
-        val animator = ValueAnimator.ofFloat(0f, 1f)
-        animator.duration = 500
-        animator.interpolator = OvershootInterpolator()
-        animator.addUpdateListener { valueAnimator ->
-            val animatedValue = valueAnimator.animatedValue as Float
-            vb.root.alpha = animatedValue
-            vb.btnZoomOut.x = (vb.root.width * 0.5f - vb.btnZoomOut.width * 0.5f) * (1 - animatedValue)
-            vb.btnZoomOut.y = (vb.root.height * 0.25f - vb.btnDPADMode.height * 0.5f) * (1 - animatedValue) + vb.root.height * 0.5f - vb.btnDPADMode.height * 0.5f
-            vb.btnZoomIn.x = (vb.root.width * 0.5f - vb.btnZoomIn.width * 0.5f) * animatedValue + vb.root.width * 0.5f - vb.btnZoomIn.width * 0.5f
-            vb.btnZoomIn.y = (vb.root.height * 0.25f - vb.btnContextMenu.height * 0.5f) * animatedValue + vb.root.height * 0.25f
-            vb.btnContextMenu.y = (vb.root.height * 0.5f - vb.btnContextMenu.height * 0.5f) * (1 - animatedValue)
-            vb.btnContextMenu.x = (vb.root.width * 0.25f - vb.btnZoomOut.width * 0.5f) * animatedValue + vb.root.width * 0.25f
-            vb.btnDPADMode.y = (vb.root.height * 0.5f - vb.btnDPADMode.height * 0.5f) * animatedValue + vb.root.height * 0.5f - vb.btnDPADMode.height * 0.5f
-            vb.btnDPADMode.x = (vb.root.width * 0.25f - vb.btnZoomIn.width * 0.5f) * (1 - animatedValue) + vb.root.width * 0.5f - vb.btnZoomIn.width * 0.5f
+        //the plate grows from the cursor, the buttons slide out from under the grab button to their places
+        val buttons = arrayOf(vb.btnContextMenu, vb.btnZoomOut, vb.btnZoomIn, vb.btnDPADMode)
+        val centerX = vb.root.width * 0.5f
+        val centerY = vb.root.height * 0.5f
+        openAnimator?.cancel()
+        openAnimator = ValueAnimator.ofFloat(0f, 1f).apply {
+            duration = 500
+            interpolator = OvershootInterpolator()
+            addUpdateListener { valueAnimator ->
+                val animatedValue = valueAnimator.animatedValue as Float
+                vb.root.alpha = animatedValue.coerceIn(0f, 1f)
+                vb.root.scaleX = 0.6f + 0.4f * animatedValue
+                vb.root.scaleY = vb.root.scaleX
+                for (button in buttons) {
+                    button.translationX = (centerX - button.left - button.width * 0.5f) * (1 - animatedValue)
+                    button.translationY = (centerY - button.top - button.height * 0.5f) * (1 - animatedValue)
+                }
+            }
+            start()
         }
-        animator.start()
     }
 
     /** Hides the menu immediately (no animation). Used before showing a dialog so focus does not re-trigger menu actions. */
     private fun closeWithoutAnimation() {
         Log.d("CursorMenuView", "closeWithoutAnimation")
+        openAnimator?.cancel()
         menuContext = null
+        backCallback.isEnabled = false
         visibility = GONE
         vb.root.alpha = 1f
         vb.root.rotation = 0f
@@ -158,7 +184,9 @@ class CursorMenuView @JvmOverloads constructor(
 
     fun close(animation: CloseAnimation = CloseAnimation.FADE_OUT) {
         Log.d("CursorMenuView", "close")
+        openAnimator?.cancel()
         menuContext = null
+        backCallback.isEnabled = false
         val animator = ObjectAnimator.ofFloat(vb.root, "alpha", 1f, 0f)
         animator.duration = 250
         animator.interpolator = AccelerateInterpolator()
@@ -202,8 +230,7 @@ class CursorMenuView @JvmOverloads constructor(
     }
 
     private fun enterDirectNavigationMode(mc: MenuContext) {
-        mc.tab.webEngine?.setVirtualCursorMode(false)
-        mc.backNavigationEventsAdapter?.gameControllersLongPressBForBackNavigation = true
+        mc.tab.webEngine.virtualCursor?.setVirtualCursorMode(false)
     }
 
     private fun showDirectNavigationModeDialog(mc: MenuContext) {
@@ -229,8 +256,8 @@ class CursorMenuView @JvmOverloads constructor(
     }
 
     private data class MenuContext (
-        val tab: WebTabState,
-        val windowProvider: WebEngineWindowProviderCallback,
+        val tab: BrowserTab,
+        val windowProvider: EngineUiHost,
         val cursorDrawerDelegate: CursorDrawerDelegate,
         val baseUri: String?,
         val linkUri: String?,
@@ -239,7 +266,6 @@ class CursorMenuView @JvmOverloads constructor(
         val altText: String?,
         val textContent: String?,
         val x: Int,
-        val y: Int,
-        val backNavigationEventsAdapter: BackNavigationEventsAdapter
+        val y: Int
     )
 }

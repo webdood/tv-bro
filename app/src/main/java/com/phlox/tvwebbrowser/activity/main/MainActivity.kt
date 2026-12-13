@@ -1,203 +1,233 @@
 package com.phlox.tvwebbrowser.activity.main
 
 import android.Manifest
+import android.app.ActivityOptions
 import android.annotation.SuppressLint
-import android.app.Activity
-import android.app.AlertDialog
-import android.content.ActivityNotFoundException
-import android.content.BroadcastReceiver
-import android.content.ClipData
-import android.content.ClipboardManager
-import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
-import android.content.IntentFilter
-import android.content.ServiceConnection
-import android.content.SharedPreferences
-import android.content.pm.PackageManager
-import android.graphics.Bitmap
-import android.graphics.Color
 import android.net.ConnectivityManager
+import android.net.Network
+import android.net.NetworkCapabilities
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
-import android.os.Environment
 import android.os.Handler
-import android.os.IBinder
-import android.os.Process
+import android.os.Looper
+import android.os.SystemClock
 import android.util.Log
-import android.util.Patterns
-import android.view.Gravity
+import android.util.TypedValue
+import android.view.InputDevice
+import android.view.KeyCharacterMap
 import android.view.KeyEvent
 import android.view.MotionEvent
 import android.view.View
+import android.view.ViewGroup
 import android.view.Window
 import android.view.WindowManager
 import android.view.inputmethod.InputMethodManager
-import android.view.animation.AccelerateInterpolator
-import android.view.animation.Animation
-import android.view.animation.AnimationUtils
-import android.view.animation.DecelerateInterpolator
-import android.webkit.CookieManager
-import android.webkit.MimeTypeMap
-import android.webkit.URLUtil
-import android.webkit.WebStorage
-import android.widget.FrameLayout
-import android.widget.PopupMenu
+import android.widget.TextView
 import android.widget.Toast
 import androidx.activity.OnBackPressedCallback
+import androidx.activity.OnBackPressedDispatcher
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.appcompat.app.AlertDialog
 import androidx.appcompat.app.AppCompatActivity
 import androidx.appcompat.app.AppCompatDelegate
-import androidx.core.content.ContextCompat
 import androidx.core.view.ViewCompat
 import androidx.core.view.WindowInsetsCompat
-import androidx.core.view.isInvisible
-import androidx.core.view.isVisible
 import androidx.lifecycle.lifecycleScope
 import com.phlox.tvwebbrowser.AppContext
 import com.phlox.tvwebbrowser.Config
 import com.phlox.tvwebbrowser.R
 import com.phlox.tvwebbrowser.TVBro
-import com.phlox.tvwebbrowser.activity.IncognitoModeMainActivity
-import com.phlox.tvwebbrowser.activity.downloads.DownloadsActivity
-import com.phlox.tvwebbrowser.activity.history.HistoryActivity
-import com.phlox.tvwebbrowser.activity.main.dialogs.favorites.FavoriteEditorDialog
-import com.phlox.tvwebbrowser.activity.main.dialogs.favorites.FavoritesDialog
-import com.phlox.tvwebbrowser.activity.main.dialogs.settings.SettingsDialog
-import com.phlox.tvwebbrowser.activity.main.view.ActionBar
-import com.phlox.tvwebbrowser.activity.main.view.CursorMenuView
-import com.phlox.tvwebbrowser.activity.main.view.tabs.TabsAdapter.Listener
-import com.phlox.tvwebbrowser.databinding.ActivityMainBinding
-import com.phlox.tvwebbrowser.model.Download
-import com.phlox.tvwebbrowser.model.FavoriteItem
-import com.phlox.tvwebbrowser.model.HomePageLink
+import com.phlox.tvwebbrowser.send.LegacySync
+import com.phlox.tvwebbrowser.send.SendSettings
+import com.phlox.tvwebbrowser.channels.HomeChannels
+import com.phlox.tvwebbrowser.profile.KidsProfileData
+import com.phlox.tvwebbrowser.profile.PinDialog
+import com.phlox.tvwebbrowser.profile.ProfileChooserDialog
+import com.phlox.tvwebbrowser.profile.kidsTitle
+import com.phlox.tvwebbrowser.profile.ProfileLock
+import com.phlox.tvwebbrowser.profile.ProfilePolicy
+import com.phlox.tvwebbrowser.utils.ActivityResults
+import com.phlox.tvwebbrowser.browser.sitefilter.AppSiteFilter
+import com.phlox.tvwebbrowser.browser.ActionOrigin
+import com.phlox.tvwebbrowser.browser.BackgroundTabs
+import com.phlox.tvwebbrowser.browser.BrowserAction
+import com.phlox.tvwebbrowser.browser.BrowserCommands
+import com.phlox.tvwebbrowser.browser.BrowserController
+import com.phlox.tvwebbrowser.browser.BrowserUiEvent
+import com.phlox.tvwebbrowser.browser.BrowsingDataChoice
+import com.phlox.tvwebbrowser.activity.main.view.ClearBrowsingDataDialog
+import com.phlox.tvwebbrowser.webengine.DataProfile
+import com.phlox.tvwebbrowser.browser.DownloadItem
+import com.phlox.tvwebbrowser.browser.DownloadsModel
+import com.phlox.tvwebbrowser.browser.UrlInputResolver
 import com.phlox.tvwebbrowser.model.HostConfig
-import com.phlox.tvwebbrowser.model.WebTabState
-import com.phlox.tvwebbrowser.service.downloads.DownloadService
-import com.phlox.tvwebbrowser.singleton.AppDatabase
+import com.phlox.tvwebbrowser.model.BrowserTab
 import com.phlox.tvwebbrowser.singleton.shortcuts.ShortcutMgr
 import com.phlox.tvwebbrowser.utils.BackNavigationEventsAdapter
-import com.phlox.tvwebbrowser.utils.DownloadUtils
-import com.phlox.tvwebbrowser.utils.BaseAnimationListener
+import com.phlox.tvwebbrowser.utils.JoystickDpadRouter
+import com.phlox.tvwebbrowser.utils.KeyboardArrows
+import com.phlox.tvwebbrowser.utils.OverlayBackInvokedCallback
 import com.phlox.tvwebbrowser.utils.Utils
 import com.phlox.tvwebbrowser.utils.VoiceSearchHelper
+import com.phlox.tvwebbrowser.utils.launchForResult
 import com.phlox.tvwebbrowser.utils.activemodel.ActiveModelsRepository
-import com.phlox.tvwebbrowser.utils.childs
 import com.phlox.tvwebbrowser.utils.sameDay
-import com.phlox.tvwebbrowser.webengine.WebEngine
+import com.phlox.tvwebbrowser.utils.themeColor
+import com.phlox.tvwebbrowser.webengine.DownloadRequest
+import com.phlox.tvwebbrowser.webengine.SiteView
+import com.phlox.tvwebbrowser.player.PictureInPicturePlayback
+import com.phlox.tvwebbrowser.webengine.MediaCommand
+import com.phlox.tvwebbrowser.webengine.SiteDataKind
 import com.phlox.tvwebbrowser.webengine.WebEngineFactory
-import com.phlox.tvwebbrowser.webengine.WebEngineWindowProviderCallback
-import com.phlox.tvwebbrowser.widgets.NotificationView
+import com.phlox.tvwebbrowser.webengine.EngineUiHost
 import com.phlox.tvwebbrowser.widgets.cursor.CursorDrawerDelegate
 import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.Runnable
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
-import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withContext
-import java.io.File
-import java.io.InputStream
-import java.io.UnsupportedEncodingException
-import java.net.URL
-import java.net.URLEncoder
 import java.util.Calendar
-import java.util.Locale
-import kotlin.system.exitProcess
 
-
-open class MainActivity : AppCompatActivity(), ActionBar.Callback {
+/**
+ * The browser screen. It owns what does not depend on the look of the screen (the browser core,
+ * intents, navigation, incognito, downloads, keys and Back) and leaves the look to a [BrowserShell].
+ */
+class MainActivity : AppCompatActivity(), BrowserShell.Host {
     companion object {
         private val TAG = MainActivity::class.java.simpleName
-        const val VOICE_SEARCH_REQUEST_CODE = 10001
-        const val MY_PERMISSIONS_REQUEST_POST_NOTIFICATIONS_ACCESS = 10003
-        const val MY_PERMISSIONS_REQUEST_EXTERNAL_STORAGE_ACCESS = 10004
-        const val PICK_FILE_REQUEST_CODE = 10005
-        private const val REQUEST_CODE_HISTORY_ACTIVITY = 10006
-        const val REQUEST_CODE_UNKNOWN_APP_SOURCES = 10007
-        const val KEY_PROCESS_ID_TO_KILL = "proc_id_to_kill"
-        private const val MY_PERMISSIONS_REQUEST_VOICE_SEARCH_PERMISSIONS = 10008
-        private const val COMMON_REQUESTS_START_CODE = 10100
+        /** The actions of keys that open a panel, a screen or another space: none over a video (see [perform]) */
+        private val KEY_LOCKED_BY_VIDEO = setOf(BrowserAction.SITE_SETTINGS, BrowserAction.PAGE_VIDEOS,
+            BrowserAction.BOOKMARKS, BrowserAction.DOWNLOADS, BrowserAction.BOOKMARK_PAGE, BrowserAction.HISTORY,
+            BrowserAction.SEND_TO_TV, BrowserAction.SETTINGS, BrowserAction.INCOGNITO, BrowserAction.SWITCH_PROFILE)
+        /**
+         * When the app itself started the activity (it restarts), by [SystemClock.elapsedRealtime]: the user was
+         * just there, so a fresh process does not lock the main profile
+         */
+        private const val KEY_SESSION_TIME = "session_time"
+        private const val SESSION_TIME_VALID_MS = 60_000L
+        /** The start of this process was looked at ([ProfileLock.onColdStart]) */
+        private var coldStartHandled = false
+        /** The space the models of the browser activity were made for */
+        private var modelsSpace: BrowserSpace? = null
+
+        /** Marks the [intent] as one the app starts its browser activity with (see [KEY_SESSION_TIME]) */
+        fun markSameSession(intent: Intent): Intent = intent.putExtra(KEY_SESSION_TIME, SystemClock.elapsedRealtime())
+
+        private fun isSameSession(intent: Intent?): Boolean {
+            val time = intent?.getLongExtra(KEY_SESSION_TIME, -1L) ?: -1L
+            //an intent restored after a reboot holds a time of the boot before
+            return time >= 0 && SystemClock.elapsedRealtime() - time in 0..SESSION_TIME_VALID_MS
+        }
+        /** Open the downloads (the notification of the download service) */
+        const val KEY_SHOW_DOWNLOADS = "show_downloads"
+        /** With [KEY_SHOW_DOWNLOADS]: the download to focus */
+        const val KEY_DOWNLOAD_ID = "download_id"
+        /** The picture-in-picture window of the built-in player was expanded: its video goes on in the browser */
+        const val KEY_SHOW_PIP_PLAYER = "show_pip_player"
+        /** A tile of the tabs channel of the TV home screen: the tab to show (its url is the data) */
+        private const val EXTRA_TAB_ID = "channel_tab_id"
+        /**
+         * A tile of the bookmarks channel: a tab that shows the url already (engines may add a slash at its end)
+         * is shown instead of a new one
+         */
+        private const val EXTRA_REUSE_TAB = "channel_reuse_tab"
+
+        fun showDownloadsIntent(context: Context, focusId: Long? = null): Intent =
+            Intent(context, MainActivity::class.java).putExtra(KEY_SHOW_DOWNLOADS, true).apply {
+                if (focusId != null) putExtra(KEY_DOWNLOAD_ID, focusId)
+            }
+
+        fun channelBookmarkIntent(context: Context, url: String): Intent =
+            Intent(Intent.ACTION_VIEW, Uri.parse(url), context, MainActivity::class.java).putExtra(EXTRA_REUSE_TAB, true)
+
+        fun channelTabIntent(context: Context, tabId: Long, url: String): Intent =
+            Intent(Intent.ACTION_VIEW, Uri.parse(url), context, MainActivity::class.java).putExtra(EXTRA_TAB_ID, tabId)
+
     }
 
-    private lateinit var vb: ActivityMainBinding
-    private lateinit var viewModel: MainActivityViewModel
-    private lateinit var tabsModel: TabsModel
-    private lateinit var settingsModel: SettingsModel
-    private lateinit var adblockModel: AdblockModel
+    private lateinit var uiMode: UiMode
+    private lateinit var shell: BrowserShell
+    override lateinit var controller: BrowserController
+    override lateinit var settingsModel: SettingsModel
     private lateinit var autoUpdateModel: AutoUpdateModel
     private lateinit var uiHandler: Handler
     private var isFullscreen: Boolean = false
-    private lateinit var prefs: SharedPreferences
+        set(value) {
+            field = value
+            fullscreenBackCallback.isEnabled = value
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                val overlayBack = fullscreenOverlayBack ?: OverlayBackInvokedCallback(onBackInvokedDispatcher) {
+                    backNavigationEventsAdapter.dispatchSystemBackNavigationEvent()
+                }.also { fullscreenOverlayBack = it }
+                overlayBack.setRegistered(value)
+            }
+        }
+    /** Back of a fullscreen page goes to the back callbacks of the screen, not to the fullscreen view of WebView */
+    private var fullscreenOverlayBack: OverlayBackInvokedCallback? = null
     protected val config = AppContext.provideConfig()
-    private val voiceSearchHelper = VoiceSearchHelper(this, VOICE_SEARCH_REQUEST_CODE,
-        MY_PERMISSIONS_REQUEST_VOICE_SEARCH_PERMISSIONS)
-    private var lastCommonRequestsCode = COMMON_REQUESTS_START_CODE
-    private var downloadService: DownloadService? = null
-    private var downloadIntent: Download? = null
+    /**
+     * What this activity shows ([wantedSpace] when it was created). Another space takes the screen in a new
+     * activity ([switchSpace]), so the browser core, the engine views and all the models of this one go with it.
+     */
+    private var space = BrowserSpace.MAIN
+    /** Another activity is taking the screen for another space ([switchSpace]) */
+    private var switchingSpace = false
+    private val profileLock by lazy { ProfileLock.get(this) }
+    private val policy: ProfilePolicy get() = ProfilePolicy.current
+    private val voiceSearchHelper = VoiceSearchHelper(this) { icon, message -> shell.showMessage(icon, message) }
+    private val downloadLauncher = DownloadLauncher(this,
+        onFolderUnavailable = { shell.showMessage(R.drawable.ic_warning, getString(R.string.download_folder_unavailable)) }
+    ) { shell.onDownloadStarted(it) }
     var openUrlInExternalAppDialog: AlertDialog? = null
-    private var linkActionsMenu: PopupMenu? = null
+    private var tabsLoaded = false
+    /** The PIN dialog of a block page of the site filter is shown */
+    private var askingToAllowSite = false
+    /** Url to open that arrived before the tabs were loaded */
+    private var pendingIntent: Intent? = null
+
+    override val activity: AppCompatActivity get() = this
 
     public override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
 
-        val incognitoMode = config.incognitoMode
-        Log.d(TAG, "onCreate incognitoMode: $incognitoMode")
-        if (incognitoMode xor (this is IncognitoModeMainActivity)) {
-            switchProcess(incognitoMode, intent?.extras)
-            finish()
-            return
+        //the kids profile is of the TV interface only
+        uiMode = UiModeSelector.select(this, config.interfaceMode)
+        if (!coldStartHandled) {
+            coldStartHandled = true
+            //the device was switched off, or the system ended the process (asking who is watching is in onResume)
+            if (!isSameSession(intent)) profileLock.onColdStart()
         }
-        val pidToKill = intent?.getIntExtra(KEY_PROCESS_ID_TO_KILL, -1) ?: -1
-        if (pidToKill != -1) {
-            Process.killProcess(pidToKill)
-        }
+        val wanted = wantedSpace()
+        //an incognito session that the kids profile ended, or one the engine can not keep apart any more
+        if (wanted != BrowserSpace.INCOGNITO && config.incognitoMode) dropIncognitoTabs()
+        space = wanted
+        //before the models: they take the data of the profile shown. Those of another space (the system destroyed
+        //the activity while another space came to be wanted) go
+        if (modelsSpace != null && modelsSpace != wanted) ActiveModelsRepository.releaseAll()
+        modelsSpace = wanted
+        AppContext.kidsProfile = wanted == BrowserSpace.KIDS
+        Log.d(TAG, "onCreate space: $space")
 
-        viewModel = ActiveModelsRepository.get(MainActivityViewModel::class, this)
-        if (incognitoMode) {
-            viewModel.prepareSwitchToIncognito()
-        }
+        TVBro.instance.startBrowser()
+        //the filter of the kids profile is in memory only while it is shown
+        TVBro.container.siteFilter.setShown(wanted == BrowserSpace.KIDS)
+        ActivityResults.reset()
+        AppSettingsStore.rememberStartupValues(config)
+        lifecycleScope.launch(Dispatchers.IO) { LegacySync.drop(applicationContext, SendSettings(applicationContext, config.prefs)) }
         settingsModel = ActiveModelsRepository.get(SettingsModel::class, this)
-        adblockModel = ActiveModelsRepository.get(AdblockModel::class, this)
-        tabsModel = ActiveModelsRepository.get(TabsModel::class, this)
+        controller = ActiveModelsRepository.get(BrowserController::class, this)
         autoUpdateModel = ActiveModelsRepository.get(AutoUpdateModel::class, this)
-        uiHandler = Handler()
-        prefs = getSharedPreferences(TVBro.MAIN_PREFS_NAME, Context.MODE_PRIVATE)
-        vb = ActivityMainBinding.inflate(layoutInflater)
-        setContentView(vb.root)
-
-        vb.ivMiniatures.visibility = View.INVISIBLE
-        vb.llBottomPanel.visibility = View.INVISIBLE
-        vb.rlActionBar.visibility = View.INVISIBLE
-        vb.progressBar.visibility = View.GONE
-
-        vb.vTabs.listener = tabsListener
-
-        vb.ibAdBlock.setOnClickListener { toggleAdBlockForTab() }
-        vb.ibPopupBlock.setOnClickListener { lifecycleScope.launch(Dispatchers.Main) { showPopupBlockOptions() } }
-        vb.ibHome.setOnClickListener { navigate(settingsModel.homePage) }
-        vb.ibBack.setOnClickListener { navigateBack() }
-        vb.ibForward.setOnClickListener {
-            val tab = tabsModel.currentTab.value ?: return@setOnClickListener
-            if (tab.webEngine.canGoForward()) {
-                tab.webEngine.goForward()
-            }
+        uiHandler = Handler(Looper.getMainLooper())
+        shell = when (uiMode) {
+            UiMode.TV -> TvShell(this)
+            UiMode.PHONE -> PhoneShell(this)
         }
-        vb.ibRefresh.setOnClickListener { refresh() }
-        vb.ibCloseTab.setOnClickListener { tabsModel.currentTab.value?.apply { closeTab(this) } }
-
-        vb.vActionBar.callback = this
-
-        vb.llBottomPanel.childs.forEach {
-            it.setOnTouchListener(bottomButtonsOnTouchListener)
-            it.onFocusChangeListener = bottomButtonsFocusListener
-            it.setOnKeyListener(bottomButtonsKeyListener)
-        }
-
-        config.userAgentString.subscribe(this.lifecycle, false) {
-            for (tab in tabsModel.tabsStates) {
-                tab.webEngine.userAgentString = it
-            }
-        }
+        requestedOrientation = shell.screenOrientation
+        setContentView(shell.root)
+        controller.viewHost = tabViewHost
+        controller.interfaceSiteView = if (uiMode == UiMode.TV) SiteView.TABLET else SiteView.MOBILE
 
         config.theme.subscribe(this.lifecycle, false) {
             when (it) {
@@ -216,199 +246,472 @@ open class MainActivity : AppCompatActivity(), ActionBar.Callback {
             }
         }
 
-        viewModel.homePageLinks.subscribe(this) {
-            Log.i(TAG, "homePageLinks updated")
-            val currentUrl = tabsModel.currentTab.value?.url ?: return@subscribe
-            if (Config.HOME_PAGE_URL == currentUrl) {
-                tabsModel.currentTab.value?.webEngine?.reload()
-            }
-        }
-
-        tabsModel.currentTab.subscribe(this) {
-            vb.vActionBar.setAddressBoxText(it?.url ?: "")
-            it?.let {
-                onWebViewUpdated(it)
-            }
-        }
-
-        tabsModel.tabsStates.subscribe(this, false) {
-            if (it.isEmpty()) {
-                if (!config.isWebEngineGecko()) {
-                    vb.flWebViewContainer.removeAllViews()
+        lifecycleScope.launch {
+            controller.homePageLinks.links.collect {
+                Log.i(TAG, "homePageLinks updated")
+                val currentUrl = controller.currentTab.value?.url ?: return@collect
+                if (Config.HOME_PAGE_URL == currentUrl) {
+                    controller.currentTab.value?.webEngine?.reload()
                 }
             }
         }
 
+        lifecycleScope.launch {
+            controller.currentTabState.collect { shell.render(it) }
+        }
+        lifecycleScope.launch {
+            ActiveModelsRepository.get(DownloadsModel::class, this@MainActivity).inProgress
+                .collect { downloadLauncher.onDownloadsInProgress(it) }
+        }
+        lifecycleScope.launch {
+            controller.uiEvents.collect { onBrowserUiEvent(it) }
+        }
+
         onBackPressedDispatcher.addCallback(onBackPressedCallback)
+        shell.registerBackCallbacks(screenBackDispatcher, fullscreenBackCallback)
+        //highest priority: Back cancels the voice input in progress
+        screenBackDispatcher.addCallback(this, voiceSearchHelper.backCallback)
 
         loadState()
     }
 
-    private var progressBarHideRunnable: Runnable = Runnable {
-        val anim = AnimationUtils.loadAnimation(this@MainActivity, android.R.anim.fade_out)
-        anim.setAnimationListener(object : BaseAnimationListener() {
-            override fun onAnimationEnd(animation: Animation) {
-                vb.progressBar.visibility = View.GONE
-            }
-        })
-        vb.progressBar.startAnimation(anim)
-    }
+    /** The choice of the profile shown ([askWhoIsWatching]) */
+    private var whoIsWatchingDialog: AlertDialog? = null
 
-    private val mConnectivityChangeReceiver = object : BroadcastReceiver() {
-        override fun onReceive(context: Context, intent: Intent) {
-            val cm = context.getSystemService(Context.CONNECTIVITY_SERVICE) as ConnectivityManager
-            val activeNetwork = cm.activeNetworkInfo
-            val isConnected = activeNetwork != null && activeNetwork.isConnectedOrConnecting
-            val tab = tabsModel.currentTab.value ?: return
-            tab.webEngine.setNetworkAvailable(isConnected)
+    /**
+     * The browser comes to the screen after the lock delay locked the main profile (also when the process starts,
+     * [ProfileLock.onColdStart]; never while only the user locks it): the choice of the profile, if
+     * [ProfileLock.askWhoIsWatching]. The one shown stays (the main one asks for the PIN, [switchProfile]); the tabs
+     * of the profile shown load meanwhile. A link that came with the start opens in the profile shown before the
+     * choice. Called in [onResume] of the activity that shows the space the browser is to be in, as the lock makes
+     * another activity take the screen.
+     */
+    private fun askWhoIsWatching() {
+        //taken in any case, so a flag of a shell without the kids profile does not wait for another one
+        if (!profileLock.takeWhoIsWatching() || !kidsProfileEnabled) return
+        //it was left open and the browser came back later
+        if (whoIsWatchingDialog?.isShowing == true) return
+        whoIsWatchingDialog = ProfileChooserDialog.show(this, profileLock.kidsTitle(this)) { main ->
+            whoIsWatchingDialog = null
+            if (isFinishing || switchingSpace) return@show
+            if (main != (space != BrowserSpace.KIDS)) switchProfile()
         }
     }
 
-    private val displayThumbnailRunnable = object : Runnable {
-        var tabState: WebTabState? = null
-        override fun run() {
-            tabState?.let {
-                lifecycleScope.launch(Dispatchers.Main) {
-                    displayThumbnail(it)
-                }
-            }
+    private val networkCallback = object : ConnectivityManager.NetworkCallback() {
+        override fun onAvailable(network: Network) = onNetworkStateChanged()
+        override fun onLost(network: Network) = onNetworkStateChanged()
+        override fun onCapabilitiesChanged(network: Network, networkCapabilities: NetworkCapabilities) =
+            onNetworkStateChanged()
+
+        //called on a ConnectivityManager thread, often with no actual changes
+        private fun onNetworkStateChanged() {
+            val connected = Utils.isNetworkConnected(this@MainActivity)
+            if (connected == networkConnected) return
+            networkConnected = connected
+            uiHandler.post { controller.currentTab.value?.webEngine?.setNetworkAvailable(connected) }
         }
     }
 
-    private val tabsListener = object : Listener {
-        override fun onTitleChanged(index: Int) {
-            Log.d(TAG, "onTitleChanged: $index")
-            val tab = tabByTitleIndex(index)
-            vb.vActionBar.setAddressBoxText(tab?.url ?: "")
-            uiHandler.removeCallbacks(displayThumbnailRunnable)
-            displayThumbnailRunnable.tabState = tab
-            uiHandler.postDelayed(displayThumbnailRunnable, 200)
-        }
+    @Volatile
+    private var networkConnected: Boolean? = null
 
-        override fun onTitleSelected(index: Int) {
-            syncTabWithTitles()
-            hideMenuOverlay()
-        }
-
-        override fun onAddNewTabSelected() {
-            openInNewTab(settingsModel.homePage, tabsModel.tabsStates.size)
-        }
-
-        override fun closeTab(tabState: WebTabState?) = this@MainActivity.closeTab(tabState)
-
-        override fun openInNewTab(url: String, tabIndex: Int) {
-            this@MainActivity.openInNewTab(url, tabIndex,
-                needToHideMenuOverlay = false,
-                navigateImmediately = true
-            )
-        }
+    private fun updateNetworkAvailability() {
+        val connected = Utils.isNetworkConnected(this)
+        networkConnected = connected
+        controller.currentTab.value?.webEngine?.setNetworkAvailable(connected)
     }
 
     override fun closeWindow() {
         Log.d(TAG, "closeWindow")
         lifecycleScope.launch {
-            if (config.incognitoMode) {
-                toggleIncognitoMode(false).join()
-            }
+            if (space == BrowserSpace.INCOGNITO) endIncognito()
             finish()
         }
     }
 
-    override fun showDownloads() {
-        startActivity(Intent(this@MainActivity, DownloadsActivity::class.java))
+    override val downloadCommands = object : DownloadsNavigator.Commands {
+        /** Repeated and resumed downloads get the cookies and the user agent of the current tab */
+        private val engine get() = controller.currentTab.value?.takeIf { it.isWebEngineCreated }?.webEngine
+
+        override fun pause(id: Long) = downloadLauncher.pause(id)
+
+        override fun resume(item: DownloadItem) = downloadLauncher.resume(item, engine?.getCookies(item.url))
+
+        override fun cancel(id: Long) = downloadLauncher.cancel(id)
+
+        override fun downloadAgain(item: DownloadItem) {
+            val engine = engine
+            downloadLauncher.downloadAgain(item, engine?.userAgentString, engine?.getCookies(item.url))
+        }
+
+        override suspend fun remove(ids: List<Long>) = TVBro.container.mainData.downloads.delete(ids)
+
+        override fun onScreenShown(shown: Boolean) = downloadLauncher.onScreenShown(shown)
     }
 
-    override fun showHistory() {
-        startActivityForResult(
-                Intent(this@MainActivity, HistoryActivity::class.java),
-                REQUEST_CODE_HISTORY_ACTIVITY)
-        hideMenuOverlay()
+    /** Opens the settings of the shell at the [category] (the update dialog opens About) */
+    fun showSettings(category: SettingsNavigator.Category? = null) {
+        if (!policy.settings) return
+        shell.showSettings(category)
     }
 
-    override fun showFavorites() {
-        val currentTab = tabsModel.currentTab.value
-        val currentPageTitle = currentTab?.title ?: ""
-        val currentPageUrl = currentTab?.url ?: ""
+    override val kidsProfileEnabled: Boolean get() = kidsProfileAvailable && profileLock.enabled
 
-        FavoritesDialog(this@MainActivity, lifecycleScope, object : FavoritesDialog.Callback {
-            override fun onFavoriteChoosen(item: FavoriteItem?) {
-                navigate(item!!.url!!)
-            }
-        }, currentPageTitle, currentPageUrl).show()
-        hideMenuOverlay()
+    override val kidsProfileAvailable: Boolean
+        get() = uiMode == UiMode.TV && WebEngineFactory.supportsKidsProfile()
+
+    /** Where the browser is to be now: the kids profile unless its PIN was entered, else incognito or not */
+    private fun wantedSpace(): BrowserSpace {
+        if (kidsProfileAvailable && profileLock.kidsActive) return BrowserSpace.KIDS
+        //never on while the kids profile is shown: leaving it goes to the main profile
+        return if (config.incognitoMode && WebEngineFactory.supportsIncognito()) BrowserSpace.INCOGNITO else BrowserSpace.MAIN
     }
 
-    private val bottomButtonsOnTouchListener = View.OnTouchListener{ v, e ->
-        when (e.action) {
-            MotionEvent.ACTION_DOWN -> {
-                return@OnTouchListener true
+    /**
+     * Deletes the tabs of an incognito session that ended without its activity: the kids profile took the screen
+     * when the process started, or the engine no longer keeps the incognito data apart. The data of its pages
+     * are deleted by the engine too (WebView deletes the profile of the incognito mode when it starts out of it).
+     */
+    private fun dropIncognitoTabs() {
+        config.incognitoMode = false
+        val app = applicationContext
+        val container = TVBro.container
+        container.tabWrites.enqueue {
+            val data = container.mainData
+            val tabs = data.tabs.load(incognito = true)
+            data.tabs.deleteAll(incognito = true)
+            withContext(Dispatchers.IO) {
+                for (tab in tabs) container.mainTabFiles.removeFiles(tab.wvStateFileName, tab.thumbnailHash)
             }
-            MotionEvent.ACTION_UP -> {
-                hideMenuOverlay(false)
-                v.performClick()
-                return@OnTouchListener true
+            try {
+                WebEngineFactory.clearIncognitoData(app)
+            } catch (e: Exception) {
+                Log.e(TAG, "dropIncognitoTabs", e)
             }
-            else -> return@OnTouchListener false
         }
     }
 
-    private val bottomButtonsFocusListener = View.OnFocusChangeListener { view, hasFocus ->
-        if (hasFocus) {
-            hideMenuOverlay(false)
+    /**
+     * Leaving the incognito mode in its activity: its tabs are closed (their rows and files deleted, their engines
+     * destroyed) and the engine deletes the data of their pages
+     */
+    private suspend fun endIncognito() {
+        controller.onCloseAllTabs().join()
+        controller.currentTab.value = null
+        try {
+            WebEngineFactory.clearIncognitoData(this)
+        } catch (e: Exception) {
+            Log.e(TAG, "endIncognito", e)
+        }
+        config.incognitoMode = false
+    }
+
+    /** Goes to the space the browser is to be in; @return false if this activity shows it */
+    private fun routeToWantedSpace(forward: Intent? = null): Boolean {
+        if (switchingSpace) return true
+        val wanted = wantedSpace()
+        if (wanted == space) return false
+        switchSpace(wanted, forward)
+        return true
+    }
+
+    /**
+     * Another space takes the screen, in a new activity of this process: the tabs of this one are saved (those of
+     * the incognito mode deleted, [endIncognito]), all the models are released, so the browser core and the engine
+     * views go with them, and the new activity takes the data of its profile ([AppContext.kidsProfile]). [forward]:
+     * an intent that came while another space was wanted (a link of another app), handled there.
+     */
+    private fun switchSpace(target: BrowserSpace, forward: Intent? = null) {
+        if (switchingSpace) return
+        Log.d(TAG, "switchSpace: $space -> $target")
+        switchingSpace = true
+        shell.showBusy(true)
+        //its video is of this space
+        PictureInPicturePlayback.end()
+        controller.onActivityPause()
+        val leavingIncognito = space == BrowserSpace.INCOGNITO && target != BrowserSpace.INCOGNITO
+        val app = applicationContext
+        TVBro.container.appScope.launch {
+            if (leavingIncognito) endIncognito()
+            TVBro.container.tabWrites.awaitPending()
+            ActiveModelsRepository.releaseAll()
+            val intent = if (forward != null) Intent(forward).setClass(app, MainActivity::class.java)
+                else Intent(app, MainActivity::class.java)
+            //a new instance: this one is finishing, so the singleTask activity is not reused
+            finish()
+            startActivity(intent, ActivityOptions.makeCustomAnimation(app, 0, 0).toBundle())
         }
     }
 
-    private val bottomButtonsKeyListener = View.OnKeyListener { view, i, keyEvent ->
-        when (keyEvent.keyCode) {
-            KeyEvent.KEYCODE_DPAD_UP -> {
-                if (keyEvent.action == KeyEvent.ACTION_UP) {
-                    hideBottomPanel()
-                    tabsModel.currentTab.value?.webEngine?.getView()?.requestFocus()
+    override fun switchProfile() {
+        if (!kidsProfileEnabled) return
+        if (space == BrowserSpace.KIDS) {
+            PinDialog.ask(this, getString(R.string.profile_main)) { right ->
+                if (right) {
+                    profileLock.enterMain()
+                    routeToWantedSpace()
                 }
-                return@OnKeyListener true
+            }
+        } else {
+            profileLock.enterKids()
+            routeToWantedSpace()
+        }
+    }
+
+    override fun toggleSiteAdBlock() {
+        val tab = controller.currentTab.value ?: return
+        controller.setSiteAdBlock(tab, !controller.currentTabState.value.adBlockEnabled)
+    }
+
+    override fun choosePopupBlockLevel() {
+        lifecycleScope.launch {
+            val tab = controller.currentTab.value ?: return@launch
+            val currentHostConfig = controller.loadHostConfig(tab)
+            val currentBlockPopupsLevelValue = currentHostConfig?.popupBlockLevel ?: HostConfig.DEFAULT_BLOCK_POPUPS_VALUE
+            val hostName = currentHostConfig?.hostName ?: controller.currentTabState.value.host
+            AlertDialog.Builder(this@MainActivity)
+                .setTitle(getString(R.string.block_popups_s, hostName))
+                .setSingleChoiceItems(R.array.popup_blocking_level, currentBlockPopupsLevelValue) { dialog, itemId ->
+                    lifecycleScope.launch {
+                        controller.changePopupBlockingLevel(itemId, tab)
+                        dialog.dismiss()
+                    }
+                }
+                .show()
+        }
+    }
+
+    override fun chooseSiteView() {
+        val tab = controller.currentTab.value ?: return
+        val state = controller.currentTabState.value
+        if (state.host.isEmpty()) return
+        AlertDialog.Builder(this)
+            .setTitle(getString(R.string.site_view_s, state.host))
+            .setSingleChoiceItems(R.array.site_views, siteViewPosition(state.siteView)) { dialog, position ->
+                controller.setSiteView(tab, SITE_VIEWS[position])
+                dialog.dismiss()
+            }
+            .show()
+    }
+
+    override fun clearSiteData() {
+        val tab = controller.currentTab.value ?: return
+        val host = controller.currentTabState.value.host
+        if (host.isEmpty()) return
+        val kinds = listOf(SiteDataKind.COOKIES, SiteDataKind.STORAGE, SiteDataKind.CACHE)
+        val labels = listOf(getString(R.string.clear_site_data_cookies),
+            getString(R.string.clear_site_data_storage), getString(R.string.clear_site_data_cache))
+        val checked = BooleanArray(kinds.size) { true }
+        showClearDialog(getString(R.string.clear_site_data_title, host), labels, checked,
+            getString(R.string.clear_site_data_keeps)) {
+            val chosen = kinds.filterIndexed { i, _ -> checked[i] }.toSet()
+            lifecycleScope.launch {
+                try {
+                    controller.clearSiteData(tab, chosen)
+                } catch (e: Exception) {
+                    Log.e(TAG, "clearSiteData", e)
+                    Utils.showToast(this@MainActivity, R.string.clear_site_data_failed)
+                }
             }
         }
-        false
     }
 
-    private fun tabByTitleIndex(index: Int) =
-            if (index >= 0 && index < tabsModel.tabsStates.size) tabsModel.tabsStates[index] else null
-
-    override fun showSettings() {
-        SettingsDialog(this, settingsModel).show()
-    }
-
-    override fun onExtendedAddressBarMode() {
-        vb.llBottomPanel.visibility = View.INVISIBLE
-    }
-
-    override fun onUrlInputDone() {
-        hideMenuOverlay()
-    }
-
-    fun navigateBack(goHomeIfNoHistory: Boolean = false) {
-        val currentTab = tabsModel.currentTab.value
-        if (currentTab != null && currentTab.webEngine.canGoBack()) {
-            currentTab.webEngine.goBack()
-        } else if (goHomeIfNoHistory) {
-            navigate(settingsModel.homePage)
-        } else if (vb.rlActionBar.visibility != View.VISIBLE) {
-            showMenuOverlay()
-        } else {
-            hideMenuOverlay()
+    override fun clearBrowsingData(onCleared: () -> Unit) {
+        //the kids profile deletes no history and reaches no data of the other profiles
+        if (refusedByProfile(policy.deleteHistory)) return
+        lifecycleScope.launch {
+            //the kids profile while it has data (its database would be created by asking it)
+            val kids = kidsProfileAvailable && withContext(Dispatchers.IO) { KidsProfileData.exists(applicationContext) }
+            val shown = if (space == BrowserSpace.INCOGNITO) DataProfile.INCOGNITO else DataProfile.MAIN
+            val profiles = listOfNotNull(DataProfile.MAIN, DataProfile.KIDS.takeIf { kids },
+                DataProfile.INCOGNITO.takeIf { shown == DataProfile.INCOGNITO })
+            val choice = BrowsingDataChoice(profiles, WebEngineFactory::browsingDataClearing, config.clearBrowsingDataKinds)
+            val notes = ArrayList<String>()
+            if (choice.hasLinks) notes += getString(R.string.clear_browsing_data_together)
+            if (DataProfile.INCOGNITO in profiles) notes += getString(R.string.clear_browsing_data_incognito)
+            ClearBrowsingDataDialog.show(this@MainActivity, choice, notes) {
+                config.clearBrowsingDataKinds = choice.remembered()
+                val chosen = choice.chosen()
+                lifecycleScope.launch {
+                    try {
+                        controller.clearBrowsingData(chosen, shown)
+                    } catch (e: Exception) {
+                        Log.e(TAG, "clearBrowsingData", e)
+                        Utils.showToast(this@MainActivity, R.string.clear_browsing_data_failed)
+                        return@launch
+                    }
+                    onCleared()
+                }
+            }
         }
     }
 
-    fun refresh() {
-        tabsModel.currentTab.value?.webEngine?.reload()
+    /**
+     * Asks which of the [labels] to clear, [checked] at first, with the [note] (what stays) under the list;
+     * [onClear] runs on Clear, which is enabled while something is checked. The dialog keeps [checked] up to date.
+     */
+    private fun showClearDialog(title: String, labels: List<String>, checked: BooleanArray, note: String,
+                                onClear: () -> Unit) {
+        val builder = AlertDialog.Builder(this)
+        //a dialog with a list has no message: what stays goes under the list
+        val padding = TypedValue().let {
+            builder.context.theme.resolveAttribute(androidx.appcompat.R.attr.dialogPreferredPadding, it, true)
+            TypedValue.complexToDimensionPixelSize(it.data, resources.displayMetrics)
+        }
+        val noteView = TextView(builder.context, null, 0, R.style.Widget_TVBro_Text_Body).apply {
+            text = note
+            setTextColor(context.themeColor(R.attr.tbColorDsInk))
+            setPaddingRelative(padding, padding / 3, padding, 0)
+        }
+        val dialog = builder
+            .setTitle(title)
+            .setMultiChoiceItems(labels.toTypedArray<CharSequence>(), checked) { d, _, _ ->
+                (d as AlertDialog).getButton(AlertDialog.BUTTON_POSITIVE)?.isEnabled = checked.any { it }
+            }
+            .setView(noteView)
+            .setPositiveButton(R.string.clear) { _, _ -> onClear() }
+            .setNegativeButton(R.string.cancel, null)
+            .show()
+        dialog.getButton(AlertDialog.BUTTON_POSITIVE)?.isEnabled = checked.any { it }
+    }
+
+    override fun download(request: DownloadRequest) {
+        if (refusedByProfile(policy.downloads)) return
+        downloadLauncher.download(request)
+    }
+
+    override suspend fun receiveDownload(request: DownloadRequest) =
+        if (policy.downloads && policy.sendToTv) downloadLauncher.receive(request) else null
+
+    /** Tells the user that the kids profile does not do it; @return true when it is refused */
+    private fun refusedByProfile(allowed: Boolean): Boolean {
+        if (allowed) return false
+        shell.showMessage(R.drawable.ic_lock, getString(R.string.profile_not_available))
+        return true
+    }
+
+    override fun copyToClipboard(url: String) = TabUiHost.copyToClipboard(this, url)
+
+    override val commands: BrowserCommands = object : BrowserCommands {
+        override fun perform(action: BrowserAction, origin: ActionOrigin) {
+            //the panels, screens and other spaces keys open: not over a video in fullscreen or in the player, where
+            //keys are pressed by habit (as the tab actions)
+            if (origin == ActionOrigin.KEY && action in KEY_LOCKED_BY_VIDEO && tabsLocked()) return
+            if (shell.performAction(action, origin)) return
+            when (action) {
+                BrowserAction.NAVIGATE_BACK -> goBack()
+                BrowserAction.NAVIGATE_FORWARD -> controller.goForward()
+                BrowserAction.NAVIGATE_HOME -> navigate(settingsModel.homePage)
+                BrowserAction.REFRESH_PAGE -> controller.reload()
+                BrowserAction.STOP_LOADING -> controller.stopLoading()
+                BrowserAction.VOICE_SEARCH -> initiateVoiceSearch()
+                BrowserAction.FIND_IN_PAGE -> shell.showFindInPage()
+                BrowserAction.PAGE_UP -> scrollPage(up = true)
+                BrowserAction.PAGE_DOWN -> scrollPage(up = false)
+                //also over a page in fullscreen, where Back leaves the mode too (the shell refuses it over the video)
+                BrowserAction.DIRECT_NAVIGATION -> shell.toggleDirectNavigation()
+                BrowserAction.CLICK -> shell.clickAtCursor()
+                BrowserAction.NEW_TAB -> if (!tabsLocked()) shell.openNewTab()
+                BrowserAction.CLOSE_TAB -> closeTab()
+                BrowserAction.NEXT_TAB -> switchTab(1)
+                BrowserAction.PREVIOUS_TAB -> switchTab(-1)
+                BrowserAction.PLAY_PAUSE -> if (!mediaCommand(MediaCommand.TOGGLE)) controller.togglePlayback()
+                BrowserAction.MEDIA_STOP -> if (!mediaCommand(MediaCommand.STOP)) controller.stopPlayback()
+                BrowserAction.MEDIA_REWIND -> if (!mediaCommand(MediaCommand.REWIND)) controller.rewind()
+                BrowserAction.MEDIA_FAST_FORWARD ->
+                    if (!mediaCommand(MediaCommand.FAST_FORWARD)) controller.fastForward()
+                BrowserAction.CLEAR_BROWSING_DATA -> clearBrowsingData()
+                BrowserAction.CLOSE_APP -> closeWindow()
+                BrowserAction.INCOGNITO -> toggleIncognitoMode()
+                BrowserAction.SETTINGS -> shell.showSettings()
+                BrowserAction.SWITCH_PROFILE -> switchProfile()
+                //the panels and screens of a shell: one that has none leaves them
+                BrowserAction.SITE_SETTINGS, BrowserAction.PAGE_VIDEOS, BrowserAction.BOOKMARKS,
+                BrowserAction.DOWNLOADS, BrowserAction.BOOKMARK_PAGE, BrowserAction.HISTORY,
+                BrowserAction.SEND_TO_TV -> {}
+            }
+        }
+
+        //the shell may ask while it is created, before it is the shell of the activity
+        override fun isAvailable(action: BrowserAction): Boolean =
+            (!::shell.isInitialized || shell.supportsAction(action)) && when (action) {
+                BrowserAction.DOWNLOADS -> policy.downloads
+                BrowserAction.INCOGNITO -> policy.incognito
+                BrowserAction.SEND_TO_TV -> policy.sendToTv
+                BrowserAction.SETTINGS -> policy.settings
+                BrowserAction.CLEAR_BROWSING_DATA -> policy.deleteHistory
+                BrowserAction.SWITCH_PROFILE -> kidsProfileEnabled
+                //Fire TV has no voice input for apps
+                BrowserAction.VOICE_SEARCH -> !Utils.isFireTV(this@MainActivity)
+                else -> true
+            }
+
+        /** No history left: the shell decides (the TV bar opens or closes) */
+        private fun goBack() {
+            if (controller.goBack()) {
+                return
+            }
+            shell.onNoBackHistory()
+        }
+
+        /** The built-in player, then its picture-in-picture window over the browser, before the page */
+        private fun mediaCommand(command: MediaCommand): Boolean =
+            shell.onMediaCommand(command) || PictureInPicturePlayback.mediaCommand(command)
+
+        /**
+         * The tabs and the page stay while a video is in fullscreen or in the player: the channel keys of a
+         * remote are pressed by habit while watching
+         */
+        private fun tabsLocked() = isFullscreen || shell.takesDpad()
+
+        /**
+         * Both engines page on the Page Up and Down keys, so the key goes to the focused view as one of a
+         * keyboard does (past the shortcuts, so a binding of the key itself does not loop)
+         */
+        private fun scrollPage(up: Boolean) {
+            if (tabsLocked()) return
+            val keyCode = if (up) KeyEvent.KEYCODE_PAGE_UP else KeyEvent.KEYCODE_PAGE_DOWN
+            val now = SystemClock.uptimeMillis()
+            for (action in intArrayOf(KeyEvent.ACTION_DOWN, KeyEvent.ACTION_UP)) {
+                window.superDispatchKeyEvent(KeyEvent(now, now, action, keyCode, 0, 0,
+                    KeyCharacterMap.VIRTUAL_KEYBOARD, 0, 0, InputDevice.SOURCE_KEYBOARD))
+            }
+        }
+
+        //no dialog over the video
+        private fun clearBrowsingData() {
+            if (tabsLocked()) return
+            this@MainActivity.clearBrowsingData {
+                shell.showMessage(R.drawable.ic_check, getString(R.string.clear_browsing_data_done))
+            }
+        }
+
+        private fun closeTab() {
+            if (tabsLocked()) return
+            val tab = controller.currentTab.value ?: return
+            shell.showPage()
+            controller.closeTab(tab)
+        }
+
+        private fun switchTab(offset: Int) {
+            if (tabsLocked()) return
+            val tabs = controller.tabsStates
+            val index = tabs.indexOf(controller.currentTab.value)
+            if (index == -1 || tabs.size < 2) return
+            shell.showPage()
+            controller.changeTab(tabs[Math.floorMod(index + offset, tabs.size)])
+        }
     }
 
     override fun onDestroy() {
         Log.d(TAG, "onDestroy")
+        //a long press of B held while the activity closes must not go back in it later
+        backNavigationEventsAdapter.consumeCurrentPress()
         //here properties can be uninitialized in case of wrong activity for incognito mode
         //detection and force activity restart in onCreate()
-        if (::tabsModel.isInitialized) {
-            tabsModel.onDetachActivity()
+        if (::controller.isInitialized) {
+            controller.onDetachActivity(tabViewHost)
         }
         super.onDestroy()
     }
@@ -416,55 +719,60 @@ open class MainActivity : AppCompatActivity(), ActionBar.Callback {
     @SuppressLint("MissingSuperCall")
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
-        if (intent.data != null) {
-            handleIntent(intent)
+        //the browser was away from the screen for too long: the main profile is locked, and the link opens in the
+        //kids profile
+        profileLock.onBackOnScreen()
+        if (routeToWantedSpace(intent)) return
+        if (intent.getBooleanExtra(KEY_SHOW_DOWNLOADS, false) && policy.downloads) {
+            shell.showAllDownloads(intent.getLongExtra(KEY_DOWNLOAD_ID, 0L).takeIf { it > 0L })
         }
+        if (intent.getBooleanExtra(KEY_SHOW_PIP_PLAYER, false) && policy.pictureInPicture) showPictureInPicturePlayer()
+        if (intent.data != null) {
+            if (tabsLoaded) {
+                handleIntent(intent)
+            } else {
+                //the web engine is not initialized and the saved tabs are not loaded yet
+                pendingIntent = intent
+            }
+        }
+    }
+
+    /** The video of the expanded picture-in-picture window goes on in the player of the shell, else it ends */
+    private fun showPictureInPicturePlayer() {
+        if (!shell.showPictureInPicturePlayer()) PictureInPicturePlayback.end()
     }
 
     private fun loadState() = lifecycleScope.launch(Dispatchers.Main) {
         Log.d(TAG, "loadState")
-        WebEngineFactory.initialize(this@MainActivity, vb.flWebViewContainer)
+        WebEngineFactory.initialize(this@MainActivity, shell.tabsContainer)
 
-        vb.progressBarGeneric.visibility = View.VISIBLE
-        vb.progressBarGeneric.requestFocus()
-        viewModel.loadState().join()
-        tabsModel.loadState().join()
+        shell.showBusy(true)
+        controller.loadState().join()
 
         if (!isActive) {
             return@launch
         }
 
-        vb.progressBarGeneric.visibility = View.GONE
+        shell.showBusy(false)
 
         if (intent.data == null) {
-            if (tabsModel.tabsStates.isEmpty()) {
-                openInNewTab(settingsModel.homePage, 0,
-                    needToHideMenuOverlay = true,
-                    navigateImmediately = true
-                )
-            } else {
-                var foundSelectedTab = false
-                for (i in tabsModel.tabsStates.indices) {
-                    val tab = tabsModel.tabsStates[i]
-                    if (tab.selected) {
-                        changeTab(tab)
-                        foundSelectedTab = true
-                        break
-                    }
-                }
-                if (!foundSelectedTab) {//this may happen in some error states
-                    changeTab(tabsModel.tabsStates[0])
-                }
-            }
+            controller.selectStartTab()
         } else {
             handleIntent(intent)
         }
-
-        val currentTab = tabsModel.currentTab.value
-        if (currentTab == null || currentTab.url == settingsModel.homePage) {
-            showMenuOverlay()
+        tabsLoaded = true
+        pendingIntent?.let {
+            pendingIntent = null
+            handleIntent(it)
         }
-        if (autoUpdateModel.needAutoCheckUpdates &&
+
+        shell.onTabsLoaded()
+        if (intent.getBooleanExtra(KEY_SHOW_DOWNLOADS, false) && policy.downloads) {
+            shell.showAllDownloads(intent.getLongExtra(KEY_DOWNLOAD_ID, 0L).takeIf { it > 0L })
+        }
+        //the window of the player was expanded after this activity had been destroyed
+        if (intent.getBooleanExtra(KEY_SHOW_PIP_PLAYER, false) && policy.pictureInPicture) showPictureInPicturePlayer()
+        if (policy.appUpdates && autoUpdateModel.needAutoCheckUpdates &&
             autoUpdateModel.updateChecker.versionCheckResult == null &&
                 !autoUpdateModel.lastUpdateNotificationTime.sameDay(Calendar.getInstance())) {
             autoUpdateModel.checkUpdate(false){
@@ -476,350 +784,226 @@ open class MainActivity : AppCompatActivity(), ActionBar.Callback {
     }
 
     private fun handleIntent(intent: Intent) {
-        Log.d(TAG, "handleIntent: " + intent.data)
+        Log.d(TAG, "handleIntent: " + intent.data?.buildUpon()?.fragment(null)?.build())
+        val url = intent.data.toString()
+        //a tile of a home screen channel: the tab that is there already (the tabs of the channel are those
+        //of the main profile, their ids mean nothing in another one)
+        val tabId = if (policy.homeChannels) intent.getLongExtra(EXTRA_TAB_ID, 0L) else 0L
+        val reuseUrl = if (intent.getBooleanExtra(EXTRA_REUSE_TAB, false)) url else null
+        controller.tabsStates.firstOrNull {
+            (tabId != 0L && it.id == tabId) || (reuseUrl != null && it.url.trimEnd('/') == reuseUrl.trimEnd('/'))
+        }?.let {
+            controller.changeTab(it)
+            shell.showPage()
+            return
+        }
         if (intent.getBooleanExtra("com.phlox.tvwebbrowser.EXTRA_OPEN_IN_SAME_TAB", false) &&
-            tabsModel.tabsStates.isNotEmpty()) {
-            if (tabsModel.currentTab.value == null) {
-                changeTab(tabsModel.tabsStates[0])
+            controller.tabsStates.isNotEmpty()) {
+            if (controller.currentTab.value == null) {
+                controller.changeTab(controller.tabsStates[0])
             }
             navigate(intent.data.toString())
             return
         }
 
-        openInNewTab(
-            intent.data.toString(), tabsModel.tabsStates.size, needToHideMenuOverlay = true,
-            navigateImmediately = true
-        )
+        openInNewTab(intent.data.toString(), controller.tabsStates.size)
     }
 
-    private fun openInNewTab(url: String?, index: Int = 0, needToHideMenuOverlay: Boolean = true, navigateImmediately: Boolean): WebEngine? {
-        Log.d(TAG, "openInNewTab: url: $url, index: $index, needToHideMenuOverlay: $needToHideMenuOverlay, navigateImmediately: $navigateImmediately")
-        if (url == null) {
-            return null
-        }
-        val tab = WebTabState(url = url, incognito = config.incognitoMode)
-        createWebView(tab) ?: return null
-        tabsModel.tabsStates.add(index, tab)
-        changeTab(tab)
-        if (navigateImmediately) {
-            navigate(url)
-        }
-        if (needToHideMenuOverlay && vb.rlActionBar.visibility == View.VISIBLE) {
-            hideMenuOverlay(true)
-        }
-        return tab.webEngine
+    override fun openInNewTab(url: String, index: Int): BrowserTab? {
+        val tab = controller.openInNewTab(url, index, navigateImmediately = true) ?: return null
+        shell.showPage()
+        return tab
     }
 
-    private fun closeTab(tab: WebTabState?) {
-        if (tab == null) return
-        val position = tabsModel.tabsStates.indexOf(tab)
-        if (tabsModel.currentTab.value == tab) {
-            tabsModel.currentTab.value = null
-        }
-        when {
-            tabsModel.tabsStates.size == 1 -> openInNewTab(settingsModel.homePage, 0, needToHideMenuOverlay = true, navigateImmediately = true)
+    private val tabViewHost = object : BrowserController.TabViewHost {
+        override val tabsContainer: ViewGroup
+            get() = shell.tabsContainer
 
-            position > 0 -> changeTab(tabsModel.tabsStates[position - 1])
+        override fun createTabView(tab: BrowserTab): View? = createWebView(tab)
 
-            else -> changeTab(tabsModel.tabsStates[position + 1])
-        }
-        tabsModel.onCloseTab(tab)
-        hideMenuOverlay(true)
-        hideBottomPanel()
+        override fun uiHost(tab: BrowserTab): EngineUiHost = TabUiHost(this@MainActivity, tab, controller,
+            downloadLauncher, tabUiScreen)
     }
 
-    private fun changeTab(newTab: WebTabState) {
-        tabsModel.changeTab(newTab, { tab: WebTabState -> createWebView(tab) }, vb.flWebViewContainer, WebEngineCallback(newTab))
+    private val tabUiScreen = object : TabUiHost.Screen {
+        override val tabsContainer: ViewGroup
+            get() = shell.tabsContainer
+
+        override fun startVoiceSearch() = commands.perform(BrowserAction.VOICE_SEARCH)
+
+        override fun openInNewTabAfterCurrent(url: String) = this@MainActivity.openInNewTabAfterCurrent(url)
+
+        override fun showContextMenu(
+            tab: BrowserTab, uiHost: EngineUiHost, cursorDrawer: CursorDrawerDelegate,
+            baseUri: String?, linkUri: String?, srcUri: String?,
+            title: String?, altText: String?, textContent: String?, x: Int, y: Int
+        ) {
+            shell.showContextMenu(tab, uiHost, cursorDrawer, baseUri, linkUri, srcUri, title, altText, textContent, x, y)
+        }
+
+        override fun onFullscreenChanged(fullscreen: Boolean) {
+            isFullscreen = fullscreen
+            shell.onFullscreenChanged(fullscreen)
+            if (!fullscreen) {
+                //the engine view may leave fullscreen by itself on BACK down (WebView does)
+                backNavigationEventsAdapter.consumeCurrentPress()
+            }
+        }
+
+        override fun onPageScrolled(scrollY: Int, dy: Int) = shell.onPageScrolled(scrollY, dy)
+    }
+
+    private fun openInNewTabAfterCurrent(url: String) {
+        controller.openInNewTabAfterCurrent(url, navigateImmediately = true) ?: return
+        shell.showPage()
+    }
+
+    private fun onBrowserUiEvent(event: BrowserUiEvent) {
+        when (event) {
+            BrowserUiEvent.LocalNetworkPermissionNeeded -> requestLocalNetworkPermission()
+            is BrowserUiEvent.OpenInExternalApp ->
+                if (!refusedByProfile(policy.externalApps)) {
+                    TabUiHost.openInExternalApp(this, event.url) { title -> controller.onLinkOpenedInApp(event.url, title) }
+                }
+            is BrowserUiEvent.AskToOpenInExternalApp ->
+                if (!refusedByProfile(policy.externalApps)) askUserAndOpenInExternalApp(event.url, event.intent)
+            BrowserUiEvent.NoAppToOpenUrl ->
+                Utils.showToast(applicationContext, getString(R.string.err_no_app_to_handle_url))
+            is BrowserUiEvent.AskToAllowSite -> askToAllowSite(event.tab, event.url)
+            else -> shell.onUiEvent(event)
+        }
+    }
+
+    /** The PIN, then for how long the site of [url] is let in through the site filter */
+    private fun askToAllowSite(tab: BrowserTab, url: String) {
+        //one at a time: the button of the page may be pressed again meanwhile
+        if (askingToAllowSite) return
+        val host = Uri.parse(url).host ?: return
+        askingToAllowSite = true
+        //what is let in: the site, with its subdomains
+        val site = (WebEngineFactory.siteFilter as? AppSiteFilter)?.siteOf(host) ?: host
+        PinDialog.ask(this, getString(R.string.site_allow_title, site)) { right ->
+            askingToAllowSite = false
+            if (!right) return@ask
+            val hour = 60 * 60 * 1000L
+            AlertDialog.Builder(this)
+                .setTitle(getString(R.string.site_allow_title, site))
+                .setItems(arrayOf(getString(R.string.site_allow_hour), getString(R.string.site_allow_always))) { _, which ->
+                    controller.allowSite(tab, url, if (which == 0) System.currentTimeMillis() + hour else Long.MAX_VALUE)
+                }
+                .setNegativeButton(R.string.cancel, null)
+                .show()
+        }
+    }
+
+    private fun requestLocalNetworkPermission() {
+        launchForResult(ActivityResultContracts.RequestPermission(), Manifest.permission.ACCESS_LOCAL_NETWORK) { granted ->
+            if (granted) {
+                val currentTab = controller.currentTab.value
+                if (currentTab != null) {
+                    navigate(currentTab.url)
+                }
+            } else {
+                Utils.showToast(this, R.string.local_network_access_denied)
+            }
+        }
     }
 
     @SuppressLint("SetJavaScriptEnabled")
-    private fun createWebView(tab: WebTabState): View? {
+    private fun createWebView(tab: BrowserTab): View? {
         val webView: View
         try {
-            webView = tab.webEngine.getOrCreateView(this) //WebViewEx(this, WebViewCallback(tab), AndroidJSInterface(this, viewModel, tabsModel, tab))
+            webView = tab.webEngine.getOrCreateView(this)
         } catch (e: Throwable) {
             e.printStackTrace()
 
-            if (!config.isWebEngineGecko()) {
-                val dialogBuilder = AlertDialog.Builder(this)
-                    .setTitle(R.string.error)
-                    .setCancelable(false)
-                    .setMessage(R.string.err_webview_can_not_link)
-                    .setNegativeButton(R.string.exit) { _, _ -> finish() }
-
-                val appPackageName = "com.google.android.webview"
-                val intent =
-                    Intent(Intent.ACTION_VIEW, Uri.parse("market://details?id=$appPackageName"))
-                val activities = packageManager.queryIntentActivities(intent, 0)
-                if (activities.size > 0) {
-                    dialogBuilder.setPositiveButton(R.string.find_in_apps_store) { _, _ ->
-                        try {
-                            startActivity(intent)
-                        } catch (e: Exception) {
-                            e.printStackTrace()
-                        }
-                        finish()
-                    }
-                }
-                dialogBuilder.show()
-            }
+            WebEngineFactory.onViewCreationFailed(this, e)
             return null
         }
 
-        var ua = config.userAgentString.value
-        if (ua?.contains("TV Bro/1.0 ") == true) {//legacy ua string - now default one should be used
-            config.userAgentString.value = null
-            ua = null
+        //the kids profile is not filled with what the system saved for its owner (addresses, cards)
+        if (!policy.autofill && Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            webView.importantForAutofill = View.IMPORTANT_FOR_AUTOFILL_NO_EXCLUDE_DESCENDANTS
         }
-        if (ua != null) {
-            tab.webEngine.userAgentString = ua
-        }
+        shell.onTabViewCreated(tab)
 
         return webView
     }
 
-    private fun onWebViewUpdated(tab: WebTabState) {
-        vb.ibBack.isEnabled = tab.webEngine.canGoBack() == true
-        vb.ibForward.isEnabled = tab.webEngine.canGoForward() == true
-
-        val adblockEnabled = tab.adblock ?: config.adBlockEnabled
-        vb.ibAdBlock.setImageResource(if (adblockEnabled) R.drawable.ic_adblock_on else R.drawable.ic_adblock_off)
-        vb.tvBlockedAdCounter.visibility = if (adblockEnabled && tab.blockedAds != 0) View.VISIBLE else View.GONE
-        vb.tvBlockedAdCounter.text = tab.blockedAds.toString()
-
-        vb.tvBlockedPopupCounter.visibility = if (tab.blockedPopups != 0) View.VISIBLE else View.GONE
-        vb.tvBlockedPopupCounter.text = tab.blockedPopups.toString()
-    }
-
-    private fun onDownloadRequested(url: String, referer: String, originalDownloadFileName: String, userAgent: String?, mimeType: String? = null,
-                                    operationAfterDownload: Download.OperationAfterDownload = Download.OperationAfterDownload.NOP,
-                                    base64BlobData: String? = null, stream: InputStream?, size: Long = 0L) {
-        downloadIntent = Download(url, originalDownloadFileName, null, operationAfterDownload,
-            mimeType, referer, userAgent, base64BlobData, stream, size)
-        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.R &&
-            checkSelfPermission(Manifest.permission.WRITE_EXTERNAL_STORAGE) != PackageManager.PERMISSION_GRANTED) {
-            requestPermissions(
-                arrayOf(Manifest.permission.WRITE_EXTERNAL_STORAGE),
-                MY_PERMISSIONS_REQUEST_EXTERNAL_STORAGE_ACCESS
-            )
-        } else if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
-                checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED) {
-            requestPermissions(
-                arrayOf(Manifest.permission.POST_NOTIFICATIONS),
-                MY_PERMISSIONS_REQUEST_POST_NOTIFICATIONS_ACCESS
-            )
-        } else {
-            startDownload()
-        }
-    }
-
-    private fun startDownload() {
-        val download = this.downloadIntent ?: return
-        this.downloadIntent = null
-        downloadService?.startDownload(download)
-        onDownloadStarted(download.filename)
-    }
-
     override fun onTrimMemory(level: Int) {
-        for (tab in tabsModel.tabsStates) {
-            if (!tab.selected) {
-                tab.trimMemory()
-            }
-        }
+        if (BackgroundTabs.unloadAllAt(level)) controller.trimMemory()
         super.onTrimMemory(level)
-    }
-
-    override fun onRequestPermissionsResult(requestCode: Int,
-                                            permissions: Array<String>, grantResults: IntArray) {
-        if (voiceSearchHelper.processPermissionsResult(requestCode, permissions, grantResults)) {
-            return
-        }
-        if (tabsModel.currentTab.value?.webEngine?.onPermissionsResult(requestCode, permissions, grantResults) == true) return
-        if (grantResults.isEmpty()) return
-        when (requestCode) {
-            MY_PERMISSIONS_REQUEST_EXTERNAL_STORAGE_ACCESS -> {
-                if (grantResults[0] == PackageManager.PERMISSION_GRANTED) {
-                    startDownload()
-                }
-            }
-            MY_PERMISSIONS_REQUEST_POST_NOTIFICATIONS_ACCESS -> {
-                if (grantResults[0] == PackageManager.PERMISSION_GRANTED) {
-                    startDownload()
-                }
-            }
-            else -> {
-                super.onRequestPermissionsResult(requestCode, permissions, grantResults)
-            }
-        }
-    }
-
-    @Deprecated("Deprecated in Java")
-    override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
-        if (voiceSearchHelper.processActivityResult(requestCode, resultCode, data)) {
-            return
-        }
-        when (requestCode) {
-            PICK_FILE_REQUEST_CODE -> {
-                tabsModel.currentTab.value?.webEngine?.onFilePicked(resultCode, data)
-            }
-            REQUEST_CODE_HISTORY_ACTIVITY -> if (resultCode == Activity.RESULT_OK) {
-                val url = data?.getStringExtra(HistoryActivity.KEY_URL)
-                if (url != null) {
-                    navigate(url)
-                }
-                hideMenuOverlay()
-            }
-            REQUEST_CODE_UNKNOWN_APP_SOURCES -> if (autoUpdateModel.needToShowUpdateDlgAgain) {
-                autoUpdateModel.showUpdateDialogIfNeeded(this)
-            }
-
-            else -> super.onActivityResult(requestCode, resultCode, data)
-        }
     }
 
     override fun onStart() {
         super.onStart()
-        bindService(Intent(this, DownloadService::class.java), downloadServiceConnection, Context.BIND_AUTO_CREATE)
+        //the browser was away from the screen for too long: the main profile is locked
+        //(another space takes the screen in onResume, after a link that came is given to onNewIntent)
+        profileLock.onBackOnScreen()
+        downloadLauncher.onActivityStarted()
     }
 
     override fun onStop() {
         super.onStop()
-        unbindService(downloadServiceConnection)
-        downloadService = null
+        downloadLauncher.onActivityStopped()
+        //the browser left the screen, in any space (not for a picker it waits for, not to come back in another space)
+        if (!switchingSpace && !isChangingConfigurations && !ActivityResults.awaited && !TVBro.restartsMainActivity) {
+            profileLock.onLeftScreen()
+        }
+        if (!policy.homeChannels) return
+        //the home screen shows now: its channels get what changed (the tabs once their files are written)
+        val container = TVBro.container
+        container.appScope.launch {
+            container.tabWrites.awaitPending()
+            HomeChannels.sync(applicationContext)
+        }
     }
 
     override fun onResume() {
         super.onResume()
-        val intentFilter = IntentFilter("android.net.conn.CONNECTIVITY_CHANGE")
-        registerReceiver(mConnectivityChangeReceiver, intentFilter)
-        tabsModel.currentTab.value?.webEngine?.onResume()
+        val cm = getSystemService(Context.CONNECTIVITY_SERVICE) as ConnectivityManager
+        updateNetworkAvailability()
+        cm.registerDefaultNetworkCallback(networkCallback)
+        //the main profile was locked while away (onStart); a link that came meanwhile went with onNewIntent
+        if (routeToWantedSpace()) return
+        controller.onActivityResume()
+        askWhoIsWatching()
     }
 
     override fun onPause() {
-        unregisterReceiver(mConnectivityChangeReceiver)
-        tabsModel.currentTab.value?.apply {
-            webEngine.onPause()
-            onPause()
-            runBlocking { tabsModel.saveTab(this@apply) }
-        }
+        val cm = getSystemService(Context.CONNECTIVITY_SERVICE) as ConnectivityManager
+        cm.unregisterNetworkCallback(networkCallback)
+        controller.onActivityPause()
         super.onPause()
     }
 
-    private fun toggleAdBlockForTab() {
-        tabsModel.currentTab.value?.apply {
-            val currentState = adblock ?: config.adBlockEnabled
-            val newState = !currentState
-            adblock = newState
-            webEngine.onUpdateAdblockSetting(newState)
-            onWebViewUpdated(this)
-            refresh()
-        }
-    }
-
-    private suspend fun showPopupBlockOptions() {
-        val tab = tabsModel.currentTab.value ?: return
-        val currentHostConfig = tabsModel.findHostConfig(tab,false)
-        val currentBlockPopupsLevelValue = currentHostConfig?.popupBlockLevel ?: HostConfig.DEFAULT_BLOCK_POPUPS_VALUE
-        val hostName = currentHostConfig?.hostName ?: try { URL(tab.url).host } catch (e: Exception) { "" }
-        AlertDialog.Builder(this)
-            .setTitle(getString(R.string.block_popups_s, hostName))
-            .setSingleChoiceItems(R.array.popup_blocking_level, currentBlockPopupsLevelValue) {
-                    dialog, itemId -> lifecycleScope.launch {
-                        tabsModel.changePopupBlockingLevel(itemId, tab)
-                        dialog.dismiss()
-                    }
-            }
-            .show()
-    }
-
-    fun navigate(url: String) {
-        Log.d(TAG, "navigate: $url")
-        vb.vActionBar.setAddressBoxTextColor(ContextCompat.getColor(this@MainActivity, R.color.default_url_color))
-        val tab = tabsModel.currentTab.value
-        if (tab != null) {
-            tab.url = url
-            tab.webEngine.loadUrl(url)
+    override fun navigate(url: String) {
+        if (controller.currentTab.value == null) {
+            //opening a new tab also shows it
+            openInNewTab(url, 0)
         } else {
-            openInNewTab(url, 0, needToHideMenuOverlay = true, navigateImmediately = true)
+            controller.navigate(url)
         }
     }
 
-    override fun search(aText: String) {
-        var text = aText
-        val trimmedLowercased = text.trim { it <= ' ' }.lowercase(Locale.ROOT)
-        if (Patterns.WEB_URL.matcher(text).matches() || trimmedLowercased.startsWith("http://") || trimmedLowercased.startsWith("https://")) {
-            if (!text.lowercase(Locale.ROOT).contains("://")) {
-                text = "https://$text"
-            }
-            navigate(text)
-        } else {
-            var query: String? = null
-            try {
-                query = URLEncoder.encode(text, "utf-8")
-            } catch (e1: UnsupportedEncodingException) {
-                e1.printStackTrace()
-                Utils.showToast(this, R.string.error)
-                return
-            }
-
-            val searchUrl = config.searchEngineURL.value.replace("[query]", query!!)
-            navigate(searchUrl)
+    override fun search(text: String) {
+        val url = UrlInputResolver.resolve(text, config.searchEngineURL.value)
+        if (url == null) {
+            Utils.showToast(this, R.string.error)
+            return
         }
+        navigate(url)
     }
 
     override fun toggleIncognitoMode() {
-        toggleIncognitoMode(true)
-    }
-
-    private fun toggleIncognitoMode(andSwitchProcess: Boolean) = lifecycleScope.launch(Dispatchers.Main) {
-        Log.d(TAG, "toggleIncognitoMode andSwitchProcess: $andSwitchProcess")
-        val becomingIncognitoMode = !config.incognitoMode
-        vb.progressBarGeneric.visibility = View.VISIBLE
-        if (!becomingIncognitoMode) {
-            if (!config.isWebEngineGecko()) {
-                withContext(Dispatchers.IO) {
-                    WebStorage.getInstance().deleteAllData()
-                    CookieManager.getInstance().removeAllCookies(null)
-                    CookieManager.getInstance().flush()
-                }
-
-                WebEngineFactory.clearCache(this@MainActivity)
-            }
-
-            tabsModel.onCloseAllTabs().join()
-            tabsModel.currentTab.value = null
-
-            if (!config.isWebEngineGecko()) {
-                viewModel.clearIncognitoData().join()
-            }
+        if (switchingSpace) return
+        if (space == BrowserSpace.INCOGNITO) {
+            switchSpace(BrowserSpace.MAIN)
+            return
         }
-        vb.progressBarGeneric.visibility = View.GONE
-        config.incognitoMode = becomingIncognitoMode
-        if (andSwitchProcess) {
-            switchProcess(becomingIncognitoMode)
-        }
-    }
-
-    private fun switchProcess(incognitoMode: Boolean, intentDataToCopy: Bundle? = null) {
-        Log.d(TAG, "switchProcess incognitoMode: $incognitoMode")
-        val activityClass = if (incognitoMode) IncognitoModeMainActivity::class.java
-        else MainActivity::class.java
-        val intent = Intent(this@MainActivity, activityClass)
-        intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TASK)
-        intent.putExtra(KEY_PROCESS_ID_TO_KILL, Process.myPid())
-        intentDataToCopy?.let {
-            intent.putExtras(it)
-        }
-        startActivity(intent)
-        exitProcess(0)
-    }
-
-    fun toggleMenu() {
-        if (vb.rlActionBar.isInvisible) {
-            showMenuOverlay()
-        } else {
-            hideMenuOverlay()
-        }
+        if (refusedByProfile(policy.incognito)) return
+        config.incognitoMode = true
+        switchSpace(BrowserSpace.INCOGNITO)
     }
 
     val onBackPressedCallback = object : OnBackPressedCallback(true) {
@@ -829,28 +1013,63 @@ open class MainActivity : AppCompatActivity(), ActionBar.Callback {
     }
 
     private val backNavigationEventsAdapter = BackNavigationEventsAdapter(
+        onLongPressBack = {
+            if (shell.takesLongBack() && !voiceSearchHelper.backCallback.isEnabled && !isSoftwareKeyboardVisible()) {
+                ShortcutMgr.getInstance(this).handleLongBack(commands)
+            } else {
+                null
+            }
+        },
+        mouseRightButtonBack = { config.mouseRightButtonBack },
         onEmulatedBackEvent = {
+            Log.d(TAG, "onBackNavigation")
             if (!hideSoftwareKeyboardIfVisible()) {
-                handleBackNavigation()
+                screenBackDispatcher.onBackPressed()
             }
         }
     )
 
+    override val backEvents: BackNavigationEventsAdapter get() = backNavigationEventsAdapter
+
+    /**
+     * Back of this screen: each overlay has its callback here and enables it while it is shown.
+     * Only [backNavigationEventsAdapter] (key, system and game controller back) feeds it;
+     * the activity's own dispatcher has one always enabled callback that goes to the adapter.
+     * The shell adds its callbacks ([BrowserShell.registerBackCallbacks]).
+     */
+    private val screenBackDispatcher = OnBackPressedDispatcher()
+
+    private val fullscreenBackCallback = object : OnBackPressedCallback(false) {
+        override fun handleOnBackPressed() {
+            controller.currentTab.value?.webEngine?.hideFullscreenView()
+        }
+    }
+
     override fun onAttachedToWindow() {
         super.onAttachedToWindow()
         val localCallback = window.callback
+        //the D-pad of a game controller (a hat) controls the video as the one of a remote does
+        val joystickRouter = JoystickDpadRouter({ shell.takesDpad() }, localCallback::dispatchGenericMotionEvent)
         window.callback = object : Window.Callback by localCallback {
-            override fun dispatchKeyEvent(event: KeyEvent): Boolean {
-                //Log.d(TAG, "dispatchKeyEvent event: $event")
+            override fun dispatchKeyEvent(keyEvent: KeyEvent): Boolean {
+                //Log.d(TAG, "dispatchKeyEvent event: $keyEvent")
+                val event = if (shell.keyboardArrowsLeaveTextFields) KeyboardArrows.asDpad(keyEvent, currentFocus) else keyEvent
                 backNavigationEventsAdapter.dispatchKeyEvent(event)
 
-                val keyCode = if (event.keyCode != 0) event.keyCode else event.scanCode
+                val keyCode = event.keyCode
                 val keyCodeBackNavigation = keyCode == KeyEvent.KEYCODE_ESCAPE ||
                         keyCode == KeyEvent.KEYCODE_BUTTON_B || keyCode == KeyEvent.KEYCODE_BACK
-                val shortcutMgr = ShortcutMgr.getInstance()
-                val currentTab = tabsModel.currentTab.value
-                if (!keyCodeBackNavigation &&
-                    shortcutMgr.handle(event, this@MainActivity, currentTab)) {
+                if (keyCodeBackNavigation && isFullscreen) {
+                    //the back callbacks decide (the video mode may take Back), not the fullscreen view of the engine;
+                    //where the window gives Back to its callbacks, fullscreenOverlayBack does the same
+                    return true
+                }
+                if (!keyCodeBackNavigation && shell.dispatchKeyEvent(event)) {
+                    return true
+                }
+                if (!keyCodeBackNavigation && ShortcutMgr.getInstance(this@MainActivity).handle(event, commands,
+                        typing = currentFocus?.onCheckIsTextEditor() == true,
+                        passOn = { localCallback.dispatchKeyEvent(it) })) {
                     return true
                 }
 
@@ -862,7 +1081,13 @@ open class MainActivity : AppCompatActivity(), ActionBar.Callback {
                 if (backNavigationEventsAdapter.dispatchGenericMotionEvent(event)) {
                     return true
                 }
-                return localCallback.dispatchGenericMotionEvent(event)
+                return joystickRouter.dispatch(event)
+            }
+
+            override fun dispatchTouchEvent(event: MotionEvent): Boolean {
+                //a right click of a mouse that goes back does not reach the views
+                if (backNavigationEventsAdapter.dispatchTouchEvent(event)) return true
+                return localCallback.dispatchTouchEvent(event)
             }
         }
     }
@@ -874,629 +1099,28 @@ open class MainActivity : AppCompatActivity(), ActionBar.Callback {
      * @return true if the IME was visible and a hide was requested.
      */
     private fun hideSoftwareKeyboardIfVisible(): Boolean {
-        val root = window.decorView.rootView
-        val insets = ViewCompat.getRootWindowInsets(root) ?: return false
-        if (!insets.isVisible(WindowInsetsCompat.Type.ime())) {
-            return false
-        }
-        val view = currentFocus ?: root
+        if (!isSoftwareKeyboardVisible()) return false
+        val view = currentFocus ?: window.decorView.rootView
         val imm = getSystemService(Context.INPUT_METHOD_SERVICE) as InputMethodManager
         imm.hideSoftInputFromWindow(view.windowToken, 0)
         return true
     }
 
-    private fun handleBackNavigation() {
-        Log.d(TAG, "handleBackNavigation")
-        if (tabsModel.currentTab.value?.webEngine?.isVirtualCursorMode() == false) {
-            tabsModel.currentTab.value?.webEngine?.setVirtualCursorMode(true)
-            backNavigationEventsAdapter.gameControllersLongPressBForBackNavigation = false
-            return
-        }
+    private fun isSoftwareKeyboardVisible(): Boolean =
+        ViewCompat.getRootWindowInsets(window.decorView.rootView)?.isVisible(WindowInsetsCompat.Type.ime()) == true
 
-        if (vb.vCursorMenu.isVisible) {
-            vb.vCursorMenu.close(CursorMenuView.CloseAnimation.ROTATE_OUT)
-        } else if (vb.flWebViewContainer.cursorDrawerDelegate.canHandleBackNavigation()) {
-            vb.flWebViewContainer.cursorDrawerDelegate.handleBackNavigation()
-        } else if (isFullscreen) {
-            tabsModel.currentTab.value?.webEngine?.hideFullscreenView()
-        } else if (vb.llBottomPanel.isVisible && !vb.rlActionBar.isVisible) {
-            hideBottomPanel()
-        } else {
-            toggleMenu()
-        }
-    }
-
-    private fun showMenuOverlay() {
-        vb.ivMiniatures.visibility = View.VISIBLE
-        vb.llBottomPanel.visibility = View.VISIBLE
-        vb.flWebViewContainer.visibility = View.INVISIBLE
-        val currentTab = tabsModel.currentTab.value
-        if (currentTab != null) {
-            lifecycleScope.launch {
-                currentTab.thumbnail = currentTab.webEngine.renderThumbnail(currentTab.thumbnail)
-                displayThumbnail(currentTab)
-            }
-        }
-
-        vb.llBottomPanel.translationY = vb.llBottomPanel.height.toFloat()
-        vb.llBottomPanel.alpha = 0f
-        vb.llBottomPanel.animate()
-                .setDuration(300)
-                .setInterpolator(DecelerateInterpolator())
-                .translationY(0f)
-                .alpha(1f)
-                .withEndAction {
-                    vb.vActionBar.catchFocus()
-                }
-                .start()
-
-        vb.vActionBar.dismissExtendedAddressBarMode()
-
-        vb.rlActionBar.visibility = View.VISIBLE
-        vb.rlActionBar.translationY = -vb.rlActionBar.height.toFloat()
-        vb.rlActionBar.alpha = 0f
-        vb.rlActionBar.animate()
-                .translationY(0f)
-                .alpha(1f)
-                .setDuration(300)
-                .setInterpolator(DecelerateInterpolator())
-                .start()
-
-        vb.ivMiniatures.layoutParams = vb.ivMiniatures.layoutParams.apply { this.height = vb.flWebViewContainer.height }
-        vb.ivMiniatures.translationY = 0f
-        vb.ivMiniatures.animate()
-                .translationY(vb.rlActionBar.height.toFloat())
-                .setDuration(300)
-                .setInterpolator(DecelerateInterpolator())
-                .start()
-    }
-
-    private suspend fun displayThumbnail(currentTab: WebTabState?) {
-        if (currentTab != null) {
-            if (tabByTitleIndex(vb.vTabs.current) != currentTab) return
-            vb.llMiniaturePlaceholder.visibility = View.INVISIBLE
-            vb.ivMiniatures.visibility = View.VISIBLE
-            if (currentTab.thumbnail != null) {
-                vb.ivMiniatures.setImageBitmap(currentTab.thumbnail)
-            } else if (currentTab.thumbnailHash != null) {
-                withContext(Dispatchers.IO) {
-                    val thumbnail = currentTab.loadThumbnail()
-                    withContext(Dispatchers.Main) {
-                        if (thumbnail != null) {
-                            vb.ivMiniatures.setImageBitmap(currentTab.thumbnail)
-                        } else {
-                            vb.ivMiniatures.setImageResource(0)
-                        }
-                    }
-                }
-            } else {
-                vb.ivMiniatures.setImageResource(0)
-            }
-        } else {
-            vb.llMiniaturePlaceholder.visibility = View.VISIBLE
-            vb.ivMiniatures.setImageResource(0)
-            vb.ivMiniatures.visibility = View.INVISIBLE
-        }
-    }
-
-    private fun hideMenuOverlay(hideBottomButtons: Boolean = true) {
-        if (vb.rlActionBar.visibility == View.INVISIBLE) {
-            return
-        }
-        if (hideBottomButtons) {
-            hideBottomPanel()
-        }
-
-        vb.rlActionBar.animate()
-                .translationY(-vb.rlActionBar.height.toFloat())
-                .alpha(0f)
-                .setDuration(300)
-                .setInterpolator(DecelerateInterpolator())
-                .withEndAction {
-                    vb.rlActionBar.visibility = View.INVISIBLE
-                }
-                .start()
-
-        if (vb.llMiniaturePlaceholder.visibility == View.VISIBLE) {
-            vb.llMiniaturePlaceholder.visibility = View.INVISIBLE
-            vb.ivMiniatures.visibility = View.VISIBLE
-        }
-
-        vb.ivMiniatures.translationY = vb.rlActionBar.height.toFloat()
-        vb.ivMiniatures.animate()
-                .translationY(0f)
-                .setDuration(300)
-                .setInterpolator(DecelerateInterpolator())
-                .withEndAction {
-                    vb.ivMiniatures.visibility = View.INVISIBLE
-                    vb.rlActionBar.visibility = View.INVISIBLE
-                    vb.ivMiniatures.setImageResource(0)
-                    syncTabWithTitles()
-                    vb.flWebViewContainer.visibility = View.VISIBLE
-                    if (hideBottomButtons) {
-                        tabsModel.currentTab.value?.webEngine?.getView()?.requestFocus()
-                    }
-                }
-                .start()
-    }
-
-    private fun syncTabWithTitles() {
-        val tab = tabByTitleIndex(vb.vTabs.current)
-        if (tab == null) {
-            openInNewTab(settingsModel.homePage, if (vb.vTabs.current < 0) 0 else tabsModel.tabsStates.size,
-                needToHideMenuOverlay = true,
-                navigateImmediately = true
-            )
-        } else if (!tab.selected) {
-            changeTab(tab)
-        }
-    }
-
-    private fun hideBottomPanel() {
-        if (vb.llBottomPanel.visibility != View.VISIBLE) return
-        vb.llBottomPanel.animate()
-                .setDuration(300)
-                .setInterpolator(AccelerateInterpolator())
-                .translationY(vb.llBottomPanel.height.toFloat())
-                .withEndAction {
-                    vb.llBottomPanel.translationY = 0f
-                    vb.llBottomPanel.visibility = View.INVISIBLE
-                }
-                .start()
-    }
-
-    private fun onDownloadStarted(fileName: String) {
-        Utils.showToast(this, getString(R.string.download_started,
-                Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS).toString() + File.separator + fileName))
-        showMenuOverlay()
-    }
-
-    override fun initiateVoiceSearch() {
-        hideMenuOverlay()
+    private fun initiateVoiceSearch() {
+        shell.showPage()
         voiceSearchHelper.initiateVoiceSearch(object : VoiceSearchHelper.Callback {
             override fun onResult(text: String?) {
                 if (text == null) {
-                    Utils.showToast(this@MainActivity, getString(R.string.can_not_recognize))
+                    voiceSearchHelper.showCanNotRecognize()
                     return
                 }
                 search(text)
-                hideMenuOverlay()
+                shell.showPage()
             }
         })
-    }
-
-    private fun onEditHomePageBookmark(favoriteItem: FavoriteItem) {
-        FavoriteEditorDialog(this, object : FavoriteEditorDialog.Callback {
-            override fun onDone(item: FavoriteItem) {
-                viewModel.onHomePageLinkEdited(item)
-            }
-        }, favoriteItem).show()
-    }
-
-    private inner class WebEngineCallback(val tab: WebTabState) : WebEngineWindowProviderCallback {
-        override fun getActivity(): Activity {
-            return this@MainActivity
-        }
-
-        override fun onOpenInNewTabRequested(url: String, navigateImmediately: Boolean): WebEngine? {
-            var index = tabsModel.tabsStates.indexOf(tabsModel.currentTab.value)
-            index = if (index == -1) tabsModel.tabsStates.size else index + 1
-            return openInNewTab(url, index, true, navigateImmediately)
-        }
-
-        override fun onDownloadRequested(url: String) {
-            Log.i(TAG, "onDownloadRequested url: $url")
-            val fileName = Uri.parse(url).lastPathSegment
-            val mimeType = MimeTypeMap.getSingleton().getMimeTypeFromExtension(MimeTypeMap.getFileExtensionFromUrl(url))
-            onDownloadRequested(url, tab.url,
-                fileName, tab.webEngine.userAgentString, mimeType)
-        }
-
-        override fun onDownloadRequested(url: String, referer: String,
-                                         originalDownloadFileName: String?, userAgent: String?, mimeType: String?,
-                                         operationAfterDownload: Download.OperationAfterDownload, base64BlobData: String?,
-                                         stream: InputStream?, size: Long, contentDisposition: String?) {
-            val fileName = DownloadUtils.guessFileName(url, contentDisposition, mimeType)
-
-            this@MainActivity.onDownloadRequested(url, referer, fileName,
-                userAgent, mimeType, operationAfterDownload, base64BlobData, stream, size)
-        }
-
-        override fun onDownloadRequested(url: String, userAgent: String?, contentDisposition: String,
-                                         mimetype: String?, contentLength: Long ) {
-            Log.i(TAG, "DownloadListener.onDownloadStart url: $url")
-            onDownloadRequested(url= url, referer = tab.url, originalDownloadFileName = null,
-                userAgent = userAgent, mimeType = mimetype, size = contentLength, contentDisposition = contentDisposition)
-        }
-
-        override fun onProgressChanged(newProgress: Int) {
-            vb.progressBar.visibility = View.VISIBLE
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N) {
-                vb.progressBar.setProgress(newProgress, true)
-            } else {
-                vb.progressBar.progress = newProgress
-            }
-            uiHandler.removeCallbacks(progressBarHideRunnable)
-            if (newProgress == 100) {
-                uiHandler.postDelayed(progressBarHideRunnable, 1000)
-            } else {
-                uiHandler.postDelayed(progressBarHideRunnable, 5000)
-            }
-        }
-
-        override fun onReceivedTitle(title: String) {
-            tab.title = title
-            vb.vTabs.onTabTitleUpdated(tab)
-            viewModel.onTabTitleUpdated(tab)
-        }
-
-        override fun requestPermissions(array: Array<String>): Int {
-            val requestCode = lastCommonRequestsCode++
-            this@MainActivity.requestPermissions(array, requestCode)
-            return requestCode
-        }
-
-        override fun onShowFileChooser(intent: Intent): Boolean {
-            try {
-                startActivityForResult(intent, PICK_FILE_REQUEST_CODE)
-            } catch (e: ActivityNotFoundException) {
-                try {
-                    //trying again with type */* (seems file pickers usually doesn't support specific types in intent filters but still can do the job)
-                    intent.type = "*/*"
-                    startActivityForResult(intent, PICK_FILE_REQUEST_CODE)
-                } catch (e: ActivityNotFoundException) {
-                    Utils.showToast(applicationContext, getString(R.string.err_cant_open_file_chooser))
-                    return false
-                }
-            }
-            return true
-        }
-
-        override fun onReceivedIcon(icon: Bitmap) {
-            vb.vTabs.onFavIconUpdated(tab)
-        }
-
-        override fun shouldOverrideUrlLoading(url: String): Boolean {
-            tab.lastLoadingUrl = url
-
-            val uri = try {
-                Uri.parse(url)
-            } catch (e: Exception) {
-                Log.e(TAG, "shouldOverrideUrlLoading: ", e)
-                return true
-            }
-
-            if (uri.scheme == null) {
-                Log.d(TAG, "shouldOverrideUrlLoading: no scheme: $url")
-                return true
-            }
-
-            if (URLUtil.isNetworkUrl(url) || uri.scheme.equals("javascript", true) ||
-                    uri.scheme.equals("data", true) || uri.scheme.equals("about", true) ||
-                    uri.scheme.equals("blob", true)) {
-                Log.d(TAG, "shouldOverrideUrlLoading: network url: $url")
-                return false
-            }
-
-            if (uri.scheme.equals("intent", true)) {
-                Log.d(TAG, "shouldOverrideUrlLoading: intent url: $url")
-                onOpenInExternalAppRequested(url)
-                return true
-            }
-
-            //try to handle intent for non-network urls by external apps
-            //TODO: ask user if he wants to open this url in external app
-            return try {
-                Log.d(TAG, "shouldOverrideUrlLoading: non-network url: $url")
-                val intent = Intent(Intent.ACTION_VIEW, uri)
-                intent.flags = Intent.FLAG_ACTIVITY_NEW_TASK
-                if (intent.resolveActivity(TVBro.instance.packageManager) != null) {
-                    runOnUiThread {
-                        askUserAndOpenInExternalApp(url, intent)
-                    }
-                    true
-                } else {
-                    Log.d(TAG, "shouldOverrideUrlLoading: no activity to handle intent")
-                    runOnUiThread {
-                        Utils.showToast(applicationContext, getString(R.string.err_no_app_to_handle_url))
-                    }
-                    true
-                }
-            } catch (e: Exception) {
-                Log.e(TAG, "shouldOverrideUrlLoading: ", e)
-                true
-            }
-        }
-
-        override fun onPageStarted(url: String?) {
-            onWebViewUpdated(tab)
-            val webViewUrl = tab.webEngine.url
-            if (webViewUrl != null) {
-                tab.url = webViewUrl
-            } else if (url != null) {
-                tab.url = url
-            }
-            if (tabByTitleIndex(vb.vTabs.current) == tab) {
-                vb.vActionBar.setAddressBoxText(tab.url)
-            }
-            tab.blockedAds = 0
-            tab.blockedPopups = 0
-        }
-
-        override fun onPageFinished(url: String?) {
-            if (tabsModel.currentTab.value == null) {
-                return
-            }
-            onWebViewUpdated(tab)
-
-            val webViewUrl = tab.webEngine.url
-            if (webViewUrl != null) {
-                tab.url = webViewUrl
-            } else if (url != null) {
-                tab.url = url
-            }
-            if (tabByTitleIndex(vb.vTabs.current) == tab) {
-                vb.vActionBar.setAddressBoxText(tab.url)
-            }
-
-            //thumbnail
-            tabsModel.tabsStates.onEach { if (it != tab) it.thumbnail = null }
-            lifecycleScope.launch {
-                val newThumbnail = tab.webEngine.renderThumbnail(tab.thumbnail)
-                if (newThumbnail != null) {
-                    tab.updateThumbnail(this@MainActivity, newThumbnail)
-                    if (vb.rlActionBar.visibility == View.VISIBLE && tab == tabsModel.currentTab.value) {
-                        displayThumbnail(tab)
-                    }
-                }
-            }
-        }
-
-        override fun onPageCertificateError(url: String?) {
-            vb.vActionBar.setAddressBoxTextColor(Color.RED)
-        }
-
-        override fun isAd(url: Uri, acceptHeader: String?, baseUri: Uri): Boolean? {
-            return adblockModel.isAd(url, acceptHeader, baseUri)
-        }
-
-        override fun isAdBlockingEnabled(): Boolean {
-            tabsModel.currentTab.value?.adblock?.apply {
-                return this
-            }
-            return  config.adBlockEnabled
-        }
-
-        override fun isDialogsBlockingEnabled(): Boolean {
-            if (tab.url == Config.HOME_PAGE_URL) return false
-            return shouldBlockNewWindow(dialog = true, userGesture = false)
-        }
-
-        override fun shouldBlockNewWindow(dialog: Boolean, userGesture: Boolean): Boolean {
-            val hostConfig = runBlocking(Dispatchers.Main.immediate){ tabsModel.findHostConfig(tab, false) }
-            val currentBlockPopupsLevelValue = hostConfig?.popupBlockLevel ?: HostConfig.DEFAULT_BLOCK_POPUPS_VALUE
-            return when (currentBlockPopupsLevelValue) {
-                HostConfig.POPUP_BLOCK_NONE -> false
-                HostConfig.POPUP_BLOCK_DIALOGS -> dialog
-                HostConfig.POPUP_BLOCK_NEW_AUTO_OPENED_TABS -> dialog || !userGesture
-                else -> true
-            }
-        }
-
-        override fun onBlockedAd(uri: String) {
-            Log.i(TAG, "onBlockedAd: $uri")
-            if (!config.adBlockEnabled) return
-            tab.blockedAds++
-            vb.tvBlockedAdCounter.visibility = if (tab.blockedAds > 0) View.VISIBLE else View.GONE
-            vb.tvBlockedAdCounter.text = tab.blockedAds.toString()
-        }
-
-        override fun onBlockedDialog(newTab: Boolean) {
-            tab.blockedPopups++
-            runOnUiThread {
-                vb.tvBlockedPopupCounter.visibility = if (tab.blockedPopups > 0) View.VISIBLE else View.GONE
-                vb.tvBlockedPopupCounter.text = tab.blockedPopups.toString()
-                val msg = getString(if (newTab) R.string.new_tab_blocked else R.string.popup_dialog_blocked)
-                NotificationView.showBottomRight(vb.rlRoot, R.drawable.ic_block_popups, msg)
-            }
-        }
-
-        override fun onCreateWindow(dialog: Boolean, userGesture: Boolean): View? {
-            if (shouldBlockNewWindow(dialog, userGesture)) {
-                onBlockedDialog(!dialog)
-                return null
-            }
-            val tab = WebTabState(incognito = config.incognitoMode)
-            val webView = createWebView(tab) ?: return null
-            val currentTab = this@MainActivity.tabsModel.currentTab.value ?: return null
-            val index = tabsModel.tabsStates.indexOf(currentTab) + 1
-            tabsModel.tabsStates.add(index, tab)
-            changeTab(tab)
-            return webView
-        }
-
-        override fun closeWindow(internalRepresentation: Any) {
-            for (tab in tabsModel.tabsStates) {
-                if (tab.webEngine.isSameSession(internalRepresentation)) {
-                    closeTab(tab)
-                    break
-                }
-            }
-        }
-
-        override fun onScaleChanged(oldScale: Float, newScale: Float) {
-            Log.d(TAG, "onScaleChanged: oldScale: $oldScale newScale: $newScale")
-            tab.scale = newScale
-        }
-
-        override fun onCopyTextToClipboardRequested(url: String) {
-            val clipBoard = getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
-            val clipData = ClipData.newPlainText("URL", url)
-            clipBoard.setPrimaryClip(clipData)
-            Toast.makeText(this@MainActivity, getString(R.string.copied_to_clipboard), Toast.LENGTH_SHORT).show()
-        }
-
-        override fun onShareUrlRequested(url: String) {
-            val share = Intent(Intent.ACTION_SEND)
-            share.type = "text/plain"
-            share.putExtra(Intent.EXTRA_SUBJECT, R.string.share_url)
-            share.putExtra(Intent.EXTRA_TEXT, url)
-            try {
-                startActivity(share)
-            } catch (e: Exception) {
-                e.printStackTrace()
-                Toast.makeText(this@MainActivity, R.string.external_app_open_error, Toast.LENGTH_SHORT).show()
-            }
-        }
-
-        override fun onOpenInExternalAppRequested(url: String) {
-            val intent = Intent.parseUri(url, Intent.URI_INTENT_SCHEME)
-            intent.addCategory(Intent.CATEGORY_BROWSABLE)
-            val activityComponent = intent.resolveActivity(this@MainActivity.packageManager)
-            if (activityComponent != null && activityComponent.packageName == this@MainActivity.packageName) {
-                Toast.makeText(this@MainActivity, R.string.external_app_open_error, Toast.LENGTH_SHORT).show()
-                return
-            }
-            try {
-                startActivity(intent)
-            } catch (e: Exception) {
-                e.printStackTrace()
-                Toast.makeText(this@MainActivity, R.string.external_app_open_error, Toast.LENGTH_SHORT).show()
-            }
-        }
-
-        override fun initiateVoiceSearch() {
-            this@MainActivity.initiateVoiceSearch()
-        }
-
-        override fun onEditHomePageBookmarkSelected(index: Int) {
-            lifecycleScope.launch {
-                val bookmark = viewModel.homePageLinks.firstOrNull { it.order == index }
-                var favoriteItem: FavoriteItem? = bookmark?.favoriteId?.let {
-                    AppDatabase.db.favoritesDao().getById(it)
-                }
-
-                if (favoriteItem == null) {
-                    favoriteItem = FavoriteItem()
-                    favoriteItem.title = bookmark?.title
-                    favoriteItem.url = bookmark?.url
-                    favoriteItem.order = index
-                    favoriteItem.homePageBookmark = true
-                    onEditHomePageBookmark(favoriteItem)
-                } else {
-                    AlertDialog.Builder(this@MainActivity)
-                        .setTitle(R.string.bookmarks)
-                        .setItems(arrayOf(getString(R.string.edit), getString(R.string.delete))) { _, which ->
-                            when (which) {
-                                0 -> onEditHomePageBookmark(favoriteItem)
-                                1 -> viewModel.removeHomePageLink(bookmark!!)
-                            }
-                        }
-                        .show()
-                }
-            }
-        }
-
-        override fun getHomePageLinks(): List<HomePageLink> {
-            return viewModel.homePageLinks
-        }
-
-        override fun onPrepareForFullscreen() {
-            //window.setFlags(WindowManager.LayoutParams.FLAG_FULLSCREEN,
-            //        WindowManager.LayoutParams.FLAG_FULLSCREEN)
-            window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
-            window.decorView.systemUiVisibility = (View.SYSTEM_UI_FLAG_LAYOUT_STABLE
-                    or View.SYSTEM_UI_FLAG_LAYOUT_HIDE_NAVIGATION
-                    or View.SYSTEM_UI_FLAG_LAYOUT_FULLSCREEN
-                    or View.SYSTEM_UI_FLAG_HIDE_NAVIGATION
-                    or View.SYSTEM_UI_FLAG_FULLSCREEN
-                    or View.SYSTEM_UI_FLAG_IMMERSIVE_STICKY)
-            isFullscreen = true
-        }
-
-        override fun onExitFullscreen() {
-            //window.setFlags(0, WindowManager.LayoutParams.FLAG_FULLSCREEN)
-            if (!config.keepScreenOn) {
-                window.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
-            }
-            window.decorView.systemUiVisibility =
-                View.SYSTEM_UI_FLAG_LAYOUT_STABLE or View.SYSTEM_UI_FLAG_LAYOUT_FULLSCREEN
-            isFullscreen = false
-        }
-
-        override fun onVisited(url: String) {
-            val tab = tabsModel.currentTab.value ?: return
-
-            if (!config.incognitoMode) {
-                viewModel.logVisitedHistory(tab.title, url, tab.faviconHash)
-            }
-        }
-
-        override fun onContextMenu(
-            cursorDrawer: CursorDrawerDelegate,
-            baseUri: String?,
-            linkUri: String?,
-            srcUri: String?,
-            title: String?,
-            altText: String?,
-            textContent: String?,
-            x: Int,
-            y: Int
-        ) {
-            uiHandler.post {
-                vb.vCursorMenu.show(
-                    tab,this, cursorDrawer,
-                    baseUri, linkUri, srcUri,
-                    title, altText, textContent,
-                    x, y,
-                    backNavigationEventsAdapter
-                )
-            }
-        }
-
-        override fun suggestActionsForLink(baseUri: String?, linkUri: String?, srcUri: String?,
-                                           title: String?, altText: String?, textContent: String?,
-                                           x: Int, y: Int) {
-            var s = linkUri ?: srcUri
-            if (s != null && s.startsWith("\"") && s.endsWith("\"")) {
-                s = s.substring(1, s.length - 1)
-            }
-            val url = s
-            val isHTTPUrl = url != null && (url.startsWith("http://") || url.startsWith("https://"))
-            val anchor = View(this@MainActivity)
-            val lp = FrameLayout.LayoutParams(1, 1)
-            lp.setMargins(x, y, 0, 0)
-            vb.flWebViewContainer.addView(anchor, lp)
-            linkActionsMenu = PopupMenu(this@MainActivity, anchor, Gravity.BOTTOM).also {
-                it.inflate(R.menu.menu_link)
-                it.menu.findItem(R.id.miOpenInNewTab).isVisible = isHTTPUrl
-                it.menu.findItem(R.id.miOpenInExternalApp).isVisible = isHTTPUrl
-                it.menu.findItem(R.id.miDownload).isVisible = isHTTPUrl
-                it.menu.findItem(R.id.miCopyToClipboard).isVisible = url != null
-                it.menu.findItem(R.id.miShare).isVisible = url != null
-                it.setOnMenuItemClickListener { menuItem ->
-                    when (menuItem.itemId) {
-                        R.id.miRefreshPage -> tab.webEngine.reload()
-                        R.id.miOpenInNewTab -> onOpenInNewTabRequested(url!!, true)
-                        R.id.miOpenInExternalApp -> onOpenInExternalAppRequested(url!!)
-                        R.id.miDownload -> onDownloadRequested(url!!)
-                        R.id.miCopyToClipboard -> onCopyTextToClipboardRequested(url!!)
-                        R.id.miShare -> onShareUrlRequested(url!!)
-                    }
-                    true
-                }
-
-                it.setOnDismissListener {
-                    vb.flWebViewContainer.removeView(anchor)
-                    linkActionsMenu = null
-                }
-                it.show()
-            }
-        }
-
-        override fun markBookmarkRecommendationAsUseful(bookmarkOrder: Int) {
-            viewModel.markBookmarkRecommendationAsUseful(bookmarkOrder)
-        }
     }
 
     private fun askUserAndOpenInExternalApp(url: String, intent: Intent) {
@@ -1519,26 +1143,5 @@ open class MainActivity : AppCompatActivity(), ActionBar.Callback {
                 openUrlInExternalAppDialog = null
             }
             .show()
-    }
-
-    private val downloadServiceConnection = object : ServiceConnection {
-        override fun onServiceConnected(name: ComponentName, service: IBinder) {
-            val binder = service as? DownloadService.Binder
-            if (binder == null) {
-                Log.e(TAG, "Download service connection failed")
-                //probably service still in another process due to incognito mode process switch
-                //so we will try to reconnect in a few seconds
-                uiHandler.postDelayed({
-                    bindService(Intent(this@MainActivity, DownloadService::class.java),
-                        this, Context.BIND_AUTO_CREATE)
-                }, 1000)
-                return
-            }
-            downloadService = binder.service
-        }
-
-        override fun onServiceDisconnected(p0: ComponentName?) {
-            downloadService = null
-        }
     }
 }

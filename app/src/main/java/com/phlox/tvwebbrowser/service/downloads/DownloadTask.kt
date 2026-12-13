@@ -3,244 +3,347 @@ package com.phlox.tvwebbrowser.service.downloads
 import android.content.ContentValues
 import android.net.Uri
 import android.os.Build
-import android.os.ParcelFileDescriptor.AutoCloseOutputStream
+import android.os.Environment
+import android.os.ParcelFileDescriptor
 import android.provider.MediaStore
-import android.util.Base64
 import android.util.Log
-import android.webkit.CookieManager
+import com.phlox.tvwebbrowser.AppContext
 import com.phlox.tvwebbrowser.TVBro
 import com.phlox.tvwebbrowser.model.Download
-import com.phlox.tvwebbrowser.singleton.AppDatabase
-import com.phlox.tvwebbrowser.utils.DownloadUtils
-import java.io.*
+import com.phlox.tvwebbrowser.net.ProxySettings
+import com.phlox.tvwebbrowser.utils.DownloadFileActions
+import com.phlox.tvwebbrowser.utils.DownloadFiles
+import com.phlox.tvwebbrowser.utils.DownloadFolder
+import kotlinx.coroutines.runBlocking
+import java.io.File
+import java.io.FileInputStream
+import java.io.FileOutputStream
+import java.io.IOException
+import java.io.InputStream
+import java.io.OutputStream
 import java.net.HttpURLConnection
-import java.net.URL
 
 /**
  * Created by PDT on 23.01.2017.
  */
 
-const val MAX_CONNECT_RETRIES = 5
-
-interface DownloadTask {
-    var downloadInfo: Download
-
-    interface Callback {
-        fun onProgress(task: DownloadTask)
-        fun onError(task: DownloadTask, responseCode: Int, responseMessage: String)
-        fun onDone(task: DownloadTask)
-    }
-}
-
-class FileDownloadTask(override var downloadInfo: Download, private val userAgent: String?, val callback: DownloadTask.Callback) : Runnable, DownloadTask {
+/**
+ * A download running in [DownloadService], on a thread of its own: copies the input to the file
+ * of the [download], writes the progress to the database and ends with the final state there.
+ * A new file goes to the [folder] the user chose ([DownloadFolder]), or to the public Downloads directory when
+ * there is none or it can not be written.
+ */
+abstract class DownloadTask(val download: Download, private val listener: Listener, protected val folder: Uri?) : Runnable {
     companion object {
-        val TAG = FileDownloadTask::class.java.simpleName
+        val TAG: String = DownloadTask::class.java.simpleName
+        private const val BUFFER_SIZE = 64 * 1024
+        /** How often the progress is written to the database */
+        const val PROGRESS_INTERVAL = 1000L
+    }
+
+    interface Listener {
+        /** On the download thread, every [PROGRESS_INTERVAL] at most */
+        fun onProgress(task: DownloadTask)
+        /** On the download thread, when the final state is written */
+        fun onEnded(task: DownloadTask)
+    }
+
+    /** Values of [stopRequest] */
+    object Stop {
+        const val NONE = 0
+        const val CANCEL = 1
+        const val PAUSE = 2
+        /** The system stops the service, it ran too long */
+        const val TIMEOUT = 3
+    }
+
+    /** Why the download was asked to stop, one of [Stop] */
+    @Volatile
+    var stopRequest = Stop.NONE
+        private set
+
+    /** Asks the download to stop; the first reason given wins */
+    fun stop(reason: Int) {
+        if (stopRequest == Stop.NONE) stopRequest = reason
+    }
+
+    protected val repository get() = TVBro.container.mainData.downloads
+
+    /** Opens the input, filling what the response tells about the file (its size, name, type) */
+    protected abstract fun openInput(): InputStream
+
+    /** The input is the file from this byte: the file already has the bytes before it */
+    protected var startOffset = 0L
+
+    /** Called when the input is read to its end, may throw if it was cut */
+    protected open fun checkInputComplete() {}
+
+    protected open fun closeInput() {}
+
+    /** The output [transfer] opened, closed by [run] */
+    protected var output: OutputStream? = null
+
+    /**
+     * Writes the file: by default copies the input to it. Throws [StorageException] when the file can not be
+     * written, [HttpException] and other [IOException]s for the input.
+     */
+    protected open fun transfer() {
+        openInput().use { input ->
+            output = try {
+                if (download.filepath.isEmpty()) openOutput(download, folder) else reopenOutput(download, startOffset)
+            } catch (e: Exception) {
+                throw StorageException(e)
+            }
+            download.bytesReceived = startOffset
+            runBlocking { repository.update(download) }
+            copy(input, output!!)
+        }
+        if (stopRequest == Stop.NONE) checkInputComplete()
     }
 
     override fun run() {
-        downloadInfo.id = AppDatabase.db.downloadDao().insert(downloadInfo)
-
-        var input: InputStream? = null
-        var output: OutputStream? = null
-        val url = URL(downloadInfo.url)
-
-        var connection: HttpURLConnection? = null
+        var error: String? = null
         try {
-            var retries = 0
-            do {
-                connection = url.openConnection() as HttpURLConnection
-                connection.apply {
-                    readTimeout = 10000
-                    connectTimeout = 20000
-                    setRequestProperty("User-Agent", userAgent)
-                    if (downloadInfo.mimeType != null && downloadInfo.mimeType != "application/octet-stream") {
-                        setRequestProperty("Accept", downloadInfo.mimeType)
-                    }
-                    downloadInfo.referer?.apply { setRequestProperty("Referer", this) }
-                    useCaches = false
-                    val cookie = CookieManager.getInstance().getCookie(url.toString())
-                    if (cookie != null) setRequestProperty("cookie", cookie)
-                    if (retries > 0) {
-                        //trust me, sometimes this helps! Don't ask me how...
-                        Thread.sleep(3000)
-                    }
-                    connect()
-                }
-
-                when (connection.responseCode) {
-                    HttpURLConnection.HTTP_OK -> break
-                    HttpURLConnection.HTTP_GATEWAY_TIMEOUT,
-                    HttpURLConnection.HTTP_UNAVAILABLE -> {
-                        retries++
-                        if (retries >= MAX_CONNECT_RETRIES) {
-                            downloadInfo.size = Download.BROKEN_MARK
-                            callback.onError(this, connection.responseCode, connection.responseMessage)
-                            return
-                        }
-                    }
-                    else -> {
-                        downloadInfo.size = Download.BROKEN_MARK
-                        callback.onError(this, connection.responseCode, connection.responseMessage)
-                        return
-                    }
-                }
-            } while (true)
-
-            input = connection!!.inputStream
-
-            val fileLength = connection.contentLength
-            downloadInfo.size = fileLength.toLong()
-
-            if (connection.headerFields.containsKey("Content-Disposition")) {
-                val mime = connection.getHeaderField("Content-Type")
-                downloadInfo.filename = DownloadUtils.guessFileName(downloadInfo.url, connection.getHeaderField("Content-Disposition"), mime)
-                downloadInfo.filepath = File(File(downloadInfo.filepath).parentFile, downloadInfo.filename).absolutePath
-            }
-
-            output = prepareDownloadOutput(downloadInfo)
-            Log.d(TAG, "URI: " + downloadInfo.filename)
-            val data = ByteArray(4096)
-            var total: Long = 0
-            var count = input.read(data)
-            while (count != -1) {
-                if (downloadInfo.cancelled) {
-                    downloadInfo.bytesReceived = 0
-                    downloadInfo.size = Download.CANCELLED_MARK
-                    callback.onDone(this)
-                    return
-                }
-                total += count.toLong()
-                output.write(data, 0, count)
-                downloadInfo.bytesReceived = total
-                callback.onProgress(this)
-                count = input.read(data)
-            }
+            transfer()
+        } catch (e: HttpException) {
+            error = Download.Error.http(e.code)
+        } catch (e: StorageException) {
+            Log.e(TAG, "Can not write ${download.filename}", e)
+            error = Download.Error.STORAGE
+        } catch (e: DownloadErrorException) {
+            Log.w(TAG, "Download of ${download.url} failed: ${e.error}", e)
+            error = e.error
+        } catch (e: IOException) {
+            Log.w(TAG, "Download of ${download.url} failed", e)
+            error = Download.Error.CONNECTION
         } catch (e: Exception) {
-            downloadInfo.size = Download.BROKEN_MARK
-            callback.onError(this, 0, e.toString())
-            return
+            Log.e(TAG, "Download of ${download.url} failed", e)
+            error = e.message ?: e.javaClass.simpleName
         } finally {
             try {
                 output?.close()
-                input?.close()
-            } catch (ignored: IOException) {
+            } catch (e: IOException) {
+                if (error == null && stopRequest == Stop.NONE) error = Download.Error.STORAGE
             }
-
-            connection?.disconnect()
-            cancelDownloadIfNeeded(downloadInfo)
+            closeInput()
         }
-        downloadInfo.size = downloadInfo.bytesReceived
-        callback.onDone(this)
+        finish(error)
     }
-}
 
-class BlobDownloadTask(override var downloadInfo: Download, val blobBase64Data: String, val callback: DownloadTask.Callback) : Runnable, DownloadTask {
-
-    override fun run() {
-        downloadInfo.id = AppDatabase.db.downloadDao().insert(downloadInfo)
-
-        try {
-            val blobAsBytes: ByteArray = Base64.decode(blobBase64Data.replaceFirst("data:${downloadInfo.mimeType};base64,", ""), 0)
-            val output = prepareDownloadOutput(downloadInfo)
-            output.buffered().use{ it.write(blobAsBytes) }
-            downloadInfo.size = blobAsBytes.size.toLong()
-            downloadInfo.bytesReceived = downloadInfo.size
-        } catch (e: Exception) {
-            downloadInfo.size = Download.BROKEN_MARK
-            callback.onError(this, 0, e.toString())
-            return
-        } finally {
-            cancelDownloadIfNeeded(downloadInfo)
+    /** Writes the progress to the database (and tells the listener) when the last write is [PROGRESS_INTERVAL] old */
+    protected fun reportProgress(force: Boolean = false) {
+        val now = System.currentTimeMillis()
+        if (force || now - lastProgressTime >= PROGRESS_INTERVAL) {
+            lastProgressTime = now
+            runBlocking { repository.updateProgress(download.id, download.bytesReceived, download.size) }
+            listener.onProgress(this)
         }
-        callback.onDone(this)
     }
-}
 
-class StreamDownloadTask(override var downloadInfo: Download, val stream: InputStream, val callback: DownloadTask.Callback) : Runnable, DownloadTask {
-    override fun run() {
-        downloadInfo.id = AppDatabase.db.downloadDao().insert(downloadInfo)
+    private var lastProgressTime = 0L
 
-        var output: OutputStream? = null
-        try {
-            output = prepareDownloadOutput(downloadInfo)
-            val data = ByteArray(4096)
-            var total: Long = 0
-            var count = stream.read(data)
-            while (count != -1) {
-                if (downloadInfo.cancelled) {
-                    downloadInfo.bytesReceived = 0
-                    downloadInfo.size = Download.CANCELLED_MARK
-                    callback.onDone(this)
-                    return
-                }
-                total += count.toLong()
-                output.write(data, 0, count)
-                downloadInfo.bytesReceived = total
-                callback.onProgress(this)
-                count = stream.read(data)
-            }
-        } catch (e: Exception) {
-            downloadInfo.size = Download.BROKEN_MARK
-            callback.onError(this, 0, e.toString())
-            return
-        } finally {
+    private fun copy(input: InputStream, output: OutputStream) {
+        val buffer = ByteArray(BUFFER_SIZE)
+        lastProgressTime = System.currentTimeMillis()
+        while (stopRequest == Stop.NONE) {
+            val count = input.read(buffer)
+            if (count == -1) break
             try {
-                output?.close()
-                stream.close()
-            } catch (ignored: IOException) {
+                output.write(buffer, 0, count)
+            } catch (e: IOException) {
+                throw StorageException(e)
             }
-
-            cancelDownloadIfNeeded(downloadInfo)
+            download.bytesReceived += count
+            reportProgress()
         }
-        downloadInfo.size = downloadInfo.bytesReceived
-        callback.onDone(this)
+    }
+
+    private fun finish(error: String?) {
+        val stopped = stopRequest == Stop.PAUSE || stopRequest == Stop.TIMEOUT
+        //a resumable download that stops or loses its connection is paused: its file is kept
+        val canResume = download.resumable && download.bytesReceived > 0
+        val status = when {
+            stopRequest == Stop.CANCEL -> Download.Status.CANCELLED
+            (stopped || error == Download.Error.CONNECTION) && canResume -> Download.Status.PAUSED
+            stopped || error != null -> Download.Status.FAILED
+            else -> Download.Status.DONE
+        }
+        download.status = status
+        download.error = when {
+            status == Download.Status.DONE || status == Download.Status.CANCELLED -> null
+            stopRequest == Stop.TIMEOUT -> Download.Error.TIMEOUT
+            stopRequest == Stop.PAUSE -> if (status == Download.Status.PAUSED) null else Download.Error.INTERRUPTED
+            else -> error
+        }
+        when (status) {
+            Download.Status.DONE -> {
+                download.size = download.bytesReceived
+                DownloadFiles.publish(AppContext.get(), download.filepath)?.let { download.filename = it }
+            }
+            //the file is kept to resume the download
+            Download.Status.PAUSED -> {}
+            else -> DownloadFileActions.deleteFile(AppContext.get(), download)
+        }
+        runBlocking { repository.update(download) }
+        listener.onEnded(this)
     }
 }
 
-private fun cancelDownloadIfNeeded(downloadInfo: Download) {
-    val filePath = downloadInfo.filepath
-    if (filePath.isEmpty()) return
-    val contentResolver = TVBro.instance.contentResolver
-    if (downloadInfo.cancelled) {
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
-            val rowsDeleted = contentResolver.delete(Uri.parse(filePath), null)
-            if (rowsDeleted < 1) {
-                Log.e(FileDownloadTask.TAG, "Download cancelled but content not deleted??")
-            }
-        } else {
-            File(filePath).delete()
-        }
-    } else if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
-        val downloadDetails = ContentValues().apply {
-            put(MediaStore.Downloads.IS_PENDING, 0)
-        }
-        contentResolver.update(Uri.parse(filePath), downloadDetails, null, null)
+/**
+ * Downloads [Download.url] itself, through [proxy]; [resume] continues from the bytes the file has (the
+ * whole file is downloaded again if the server can not give the rest, or the file is gone: then a new file
+ * goes to the folder)
+ */
+class HttpDownloadTask(download: Download, listener: Listener, folder: Uri?, private val resume: Boolean = false,
+                       private val proxy: ProxySettings? = null) :
+    DownloadTask(download, listener, folder) {
+    private var connection: HttpURLConnection? = null
+
+    override fun openInput(): InputStream {
+        val offset = if (resume && download.bytesReceived > 0 && fileExists(download)) download.bytesReceived else 0L
+        if (offset == 0L && resume && !fileExists(download)) download.filepath = ""
+        val response = HttpDownloads.open(download, offset, proxy = proxy)
+        connection = response.connection
+        startOffset = response.start
+        return response.input
+    }
+
+    override fun closeInput() {
+        connection?.disconnect()
     }
 }
 
-private fun prepareDownloadOutput(downloadInfo: Download): OutputStream {
-    val contentResolver = TVBro.instance.contentResolver
-    return if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
-        val downloadsCollection =
-            MediaStore.Downloads.getContentUri(MediaStore.VOLUME_EXTERNAL_PRIMARY)
-        val newDownloadDetails = ContentValues().apply {
-            if (downloadInfo.filename.isNotEmpty()) {
-                put(MediaStore.Downloads.DISPLAY_NAME, downloadInfo.filename)
-            }
-            put(MediaStore.Downloads.DOWNLOAD_URI, downloadInfo.url)
-            put(MediaStore.Downloads.REFERER_URI, downloadInfo.referer)
+/**
+ * Copies the file from a pipe the browser process fills: the response a web engine fetched itself
+ * (GeckoView) or the data of a blob
+ */
+class StreamDownloadTask(download: Download, private val pipe: ParcelFileDescriptor, listener: Listener, folder: Uri?) :
+    DownloadTask(download, listener, folder) {
+
+    override fun openInput(): InputStream = FileInputStream(pipe.fileDescriptor)
+
+    override fun checkInputComplete() {
+        //throws if the browser process died or failed to read the response
+        pipe.checkError()
+    }
+
+    override fun closeInput() {
+        try {
+            pipe.close()
+        } catch (ignored: IOException) {
+        }
+    }
+}
+
+/** The file of the download can not be written */
+class StorageException(cause: Throwable) : IOException(cause)
+
+/** The download fails for the [error] given (one of [Download.Error]) */
+class DownloadErrorException(val error: String, message: String? = null) : IOException(message ?: error)
+
+
+/**
+ * Creates the file of the download: a document in the [folder] the user chose, else a pending item of
+ * MediaStore Downloads on Android 11+ (other apps see it when it is complete), a file with a free name in the
+ * public Downloads directory before.
+ */
+internal fun openOutput(download: Download, folder: Uri?): FileOutputStream {
+    val context = AppContext.get()
+    if (folder != null) {
+        try {
+            return openDocumentOutput(download, folder)
+        } catch (e: Exception) {
+            //the folder is gone or its grant was revoked: the file goes to Downloads
+            Log.w(DownloadTask.TAG, "Can not create ${download.filename} in $folder", e)
+            DownloadFiles.delete(context, download.filepath)
+            download.filepath = ""
+        }
+    }
+    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+        val resolver = context.contentResolver
+        val values = ContentValues().apply {
+            if (download.filename.isNotEmpty()) put(MediaStore.Downloads.DISPLAY_NAME, download.filename)
+            download.mimeType?.let { put(MediaStore.Downloads.MIME_TYPE, it) }
+            put(MediaStore.Downloads.DOWNLOAD_URI, download.url)
+            put(MediaStore.Downloads.REFERER_URI, download.refererHeader)
             put(MediaStore.Downloads.IS_PENDING, 1)
         }
-        val downloadUri = contentResolver
-            .insert(downloadsCollection, newDownloadDetails)
-        if (downloadUri == null) {
-            throw IllegalStateException("Can not create file")
+        val uri = resolver.insert(MediaStore.Downloads.getContentUri(MediaStore.VOLUME_EXTERNAL_PRIMARY), values)
+            ?: throw IOException("Can not create the file")
+        download.filepath = uri.toString()
+        //a pending item keeps the name asked for: the free one comes when it is published (DownloadFiles.publish)
+        resolver.query(uri, arrayOf(MediaStore.Downloads.DISPLAY_NAME), null, null, null)?.use {
+            if (it.moveToFirst()) download.filename = it.getString(0)
         }
-        val fd = contentResolver.openFileDescriptor(downloadUri, "w", null)
-        downloadInfo.filepath = downloadUri.toString()
-        AppDatabase.db.downloadDao().update(downloadInfo)
-        AutoCloseOutputStream(fd)
-    } else {
-        FileOutputStream(downloadInfo.filepath)
+        val fd = resolver.openFileDescriptor(uri, "w") ?: throw IOException("Can not open the file")
+        return ParcelFileDescriptor.AutoCloseOutputStream(fd)
     }
+    if (Environment.getExternalStorageState() != Environment.MEDIA_MOUNTED) {
+        throw IOException("The storage is not mounted")
+    }
+    @Suppress("DEPRECATION")
+    val directory = Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS)
+    if (!directory.exists() && !directory.mkdirs()) throw IOException("Can not create $directory")
+    val file = freeFile(directory, download.filename.ifEmpty { "download" })
+    download.filename = file.name
+    download.filepath = file.absolutePath
+    return FileOutputStream(file)
+}
+
+/**
+ * Creates the file in the folder of the Storage Access Framework. A provider that can not open it to read and
+ * write, or gives no seekable file (a pipe), can not continue the file later: the download is then not resumable.
+ */
+private fun openDocumentOutput(download: Download, folder: Uri): FileOutputStream {
+    val context = AppContext.get()
+    val uri = DownloadFolder.createFile(context, folder, download.filename, download.mimeType)
+    download.filepath = uri.toString()
+    //the provider renames the file if the name is taken
+    DownloadFolder.displayName(context, uri)?.let { download.filename = it }
+    val readWrite = try {
+        context.contentResolver.openFileDescriptor(uri, "rw")
+    } catch (e: Exception) {
+        null
+    }
+    //some providers only write files from their start
+    val fd = readWrite ?: context.contentResolver.openFileDescriptor(uri, "w") ?: throw IOException("Can not open the file")
+    val output = ParcelFileDescriptor.AutoCloseOutputStream(fd)
+    if (readWrite == null) {
+        download.resumable = false
+    } else {
+        try {
+            output.channel.position()
+        } catch (e: IOException) {
+            download.resumable = false
+        }
+    }
+    return output
+}
+
+/**
+ * Opens the file of a download that had started, its bytes from [offset] on dropped (the rest is written
+ * again); a MediaStore item stays pending a while longer.
+ */
+private fun reopenOutput(download: Download, offset: Long): OutputStream {
+    val fd = DownloadFiles.openForWriting(AppContext.get(), download.filepath)
+    val output = ParcelFileDescriptor.AutoCloseOutputStream(fd)
+    output.channel.truncate(offset)
+    output.channel.position(offset)
+    return output
+}
+
+private fun fileExists(download: Download): Boolean = DownloadFiles.exists(AppContext.get(), download.filepath)
+
+/** `name.ext`, else `name_(1).ext` and so on */
+private fun freeFile(directory: File, fileName: String): File {
+    val extPos = fileName.lastIndexOf('.')
+    val prefix = if (extPos > 0) fileName.substring(0, extPos) else fileName
+    val ext = if (extPos > 0) fileName.substring(extPos) else ""
+    var file = File(directory, fileName)
+    var i = 0
+    while (file.exists()) {
+        i++
+        file = File(directory, "${prefix}_($i)$ext")
+    }
+    return file
 }

@@ -2,58 +2,75 @@
   "channels": [
     {
       "name": "release",
-      "latestVersionName": "v2.1.6",
-      "latestVersionCode": 69,
-      "minAPI": 26,
-      "url": "https://github.com/truefedex/tv-bro/releases/download/v2.1.6/tvbro-2.1.6-generic-geckoIncluded-armeabi-v7a.apk",
-      "urls": [
-        "https://github.com/truefedex/tv-bro/releases/download/v2.1.6/tvbro-2.1.6-generic-geckoIncluded-arm64-v8a.apk",
-        "https://github.com/truefedex/tv-bro/releases/download/v2.1.6/tvbro-2.1.6-generic-geckoIncluded-x86_64.apk"
-      ]
+      "latestVersionName": "v3.2.0",
+      "latestVersionCode": 88,
+      "minAPI": 24,
+      "url": "https://github.com/truefedex/tv-bro/releases/download/v3.2.0/tvbro-3.2.0-generic-geckoExcluded.apk",
+      "variants": {
+        "geckoIncluded": {
+          "minAPI": 26,
+          "url": "https://github.com/truefedex/tv-bro/releases/download/v3.2.0/tvbro-3.2.0-generic-geckoIncluded-armeabi-v7a.apk",
+          "urls": [
+            "https://github.com/truefedex/tv-bro/releases/download/v3.2.0/tvbro-3.2.0-generic-geckoIncluded-arm64-v8a.apk",
+            "https://github.com/truefedex/tv-bro/releases/download/v3.2.0/tvbro-3.2.0-generic-geckoIncluded-x86_64.apk"
+          ]
+        }
+      }
     },
     {
       "name": "beta",
-      "latestVersionName": "v2.1.6",
-      "latestVersionCode": 69,
-      "minAPI": 26,
-      "url": "https://github.com/truefedex/tv-bro/releases/download/v2.1.6/tvbro-2.1.6-generic-geckoIncluded-armeabi-v7a.apk",
-      "urls": [
-        "https://github.com/truefedex/tv-bro/releases/download/v2.1.6/tvbro-2.1.6-generic-geckoIncluded-arm64-v8a.apk",
-        "https://github.com/truefedex/tv-bro/releases/download/v2.1.6/tvbro-2.1.6-generic-geckoIncluded-x86_64.apk"
-        ]
+      "latestVersionName": "v3.2.0",
+      "latestVersionCode": 88,
+      "minAPI": 24,
+      "url": "https://github.com/truefedex/tv-bro/releases/download/v3.2.0/tvbro-3.2.0-generic-geckoExcluded.apk",
+      "variants": {
+        "geckoIncluded": {
+          "minAPI": 26,
+          "url": "https://github.com/truefedex/tv-bro/releases/download/v3.2.0/tvbro-3.2.0-generic-geckoIncluded-armeabi-v7a.apk",
+          "urls": [
+            "https://github.com/truefedex/tv-bro/releases/download/v3.2.0/tvbro-3.2.0-generic-geckoIncluded-arm64-v8a.apk",
+            "https://github.com/truefedex/tv-bro/releases/download/v3.2.0/tvbro-3.2.0-generic-geckoIncluded-x86_64.apk"
+          ]
+        }
+      }
     }
   ],
 
   "changelog": [
     {
+      "versionCode": 88,
+      "versionName": "v3.2.0",
+      "changes": "* Customizable TV bar: choose its buttons, their order and the rows of the ⋮ menu in Settings\n* The TV bar can open with the focus on Back or on the button used last\n* More actions can get keys: Click at the cursor, Bookmarks, History, Downloads, Settings and others\n* Asks before downloading a file a page starts (can be turned off in Settings)\n* Lower memory use: on devices with little RAM, tabs in the background are unloaded\n* Links opened in other apps are kept in the history and shown as visited\n* The right mouse button goes back again (can be turned off in Settings)\n* WebView version: http images and videos of https pages load as in Chrome\n* GeckoView version: third-party cookies are kept apart for each site\n* Voice search waits until offline recognizers are ready\n* Kids profile: \"Who is watching?\" is asked each time the lock delay has passed\n* Fixed: the WebView version crashed on Fire TV devices\n* Fixed: videos in player frames of other sites did not open in TV Bro player or failed to load\n* Bugfixes and minor UI improvements"
+    },
+    {
+      "versionCode": 87,
+      "versionName": "v3.1.1",
+      "changes": "* Long press of Back goes to the previous page (can be set to another action)\n* New player option for videos: site player without TV Bro controls (as before v3.x)\n* Fixed: the arrows of Gboard left text fields and repeated without end\n* Fixed: pages showed a crash error after returning to the app\n* Bugfixes and minor UI improvements"
+    },
+    {
+      "versionCode": 86,
+      "versionName": "v3.1.0",
+      "changes": "* Kids profile behind a PIN (TV interface): own tabs, bookmarks, history and sign-ins, site filters\n* Custom DNS: DNS-over-HTTPS servers (Cloudflare, Google, AdGuard, Quad9, DNS.SB or your own)\n* Clear browsing data of each profile from the settings or a hotkey\n* New cursor setting: act as a mouse or a finger\n* Channel +/- keys of remotes page up and down; new hotkey to toggle direct navigation\n* \"+\" in the empty places of home page bookmarks adds a bookmark\n* The whole app runs in one process: faster switching to incognito mode, less memory used\n* WebView version: incognito mode and the kids profile need WebView 119 or newer\n* Bugfixes and minor UI improvements"
+    },
+    {
+      "versionCode": 85,
+      "versionName": "v3.0.7",
+      "changes": "* Bugfixes and minor UI improvements"
+    },
+    {
+      "versionCode": 84,
+      "versionName": "v3.0.6",
+      "changes": "* Bugfixes and minor UI improvements\n* Updated: default user-agent, cursor behavior, adblocker popup and windows blocking"
+    },
+    {
+      "versionCode": 83,
+      "versionName": "v3.0.5",
+      "changes": "* Major redesign\\n* GeckoView based version extracted to separate app variant\\n* Cursor behavior improvements\\n* Mobile/Desktop view for pages\\n* New ad blocker optimized for TV\\n* Resumable downloads, custom downloads folder\\n* Export and import bookmarks, bookmark folders\\n* Embedded optimized video player\\n* Support for HTTP proxy\\n* New languages support\\n* Integrated Qwant and selected as default search engine for several regions\\n* Updated dependencies\\n* Target latest Android versions\\n* Bugfixes, optimizations, many other UI improvements\\n* v3.0.x: multiple usability and bug fixes"
+    },
+    {
       "versionCode": 69,
       "versionName": "v2.1.6",
       "changes": "* Several bugfixes (handling physical keyboards, page preview rendering)"
-    },
-    {
-      "versionCode": 68,
-      "versionName": "v2.1.5",
-      "changes": "* Various bugfixes (anonymous mode crash, clear cache crash, broken mouse etc...)"
-    },
-    {
-      "versionCode": 67,
-      "versionName": "v2.1.4",
-      "changes": "* Contextual menu on long press\n* Direct navigation mode (activated by new contextual menu)\n* Cursor speed, algorithmic darkening, ad-block list and remote debugging is now configurable\n* All dependencies updated \n* Target latest android versions\n* Dropped Android 7.x support (only GeckoView-containing build)\n* Improvement of the Polish translation (thanks to @ChuckMichael)\n* Various bugfixes (thanks to @usman.hafeez for one)\n* v2.1.1-2.1.4 Stabilization (thanks to @V1v1X for testing/reporting about bugs)"
-    },
-    {
-      "versionCode": 61,
-      "versionName": "v2.0.1",
-      "changes": "* Various bugfixes and update for GeckoView engine\n* Localization updates\n* It was decided to leave support for WebView engine and recommend it for weaker devices"
-    },
-    {
-      "versionCode": 60,
-      "versionName": "v2.0.0",
-      "changes": "* Engine changing: GeckoView implementation added\n* Home page design updated\n* Startpage added to default search engines list (thanks to felfert)"
-    },
-    {
-      "versionCode": 59,
-      "versionName": "v1.8.6",
-      "changes": "* Popup blocking re-implemented (thank you WIStudent for implementation ideas and MR)\n* More options and fix for link context menu (thank you MailYouLater for string-case fix)\n* Several other small bugs fixed\n* Translations updated"
     }
   ]
 }

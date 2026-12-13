@@ -1,113 +1,105 @@
 <?xml version="1.0" encoding="utf-8"?>
+<!--
+The skeleton of the browser bar: close app, a group of buttons, the address field, a group of buttons ending with
+the menu of the other actions. ActionBar fills the groups with the buttons of the BarLayout the user chose
+(view_bar_button.xml, separators between them) and hides a group without buttons.
+Every button stays focusable (dimmed when it can not act), so the number of presses to each button never changes.
+-->
 <merge xmlns:android="http://schemas.android.com/apk/res/android"
     xmlns:tools="http://schemas.android.com/tools"
     tools:parentTag="android.widget.LinearLayout"
     tools:orientation="horizontal">
+
   <ImageButton
-      android:layout_width="wrap_content"
-      android:layout_height="wrap_content"
+      style="@style/Widget.TVBro.ImageButton.Ds.Standalone"
       android:id="@+id/ibMenu"
-      android:src="@drawable/ic_close_grey_900_36dp"
-      android:nextFocusRight="@+id/ibVoiceSearch"
+      android:src="@drawable/ic_close"
       android:nextFocusDown="@+id/vTabs"
-      android:background="@drawable/button_bg_selector"
-      android:layout_margin="5dp"
-      android:focusable="true"
       android:focusableInTouchMode="true"
       android:contentDescription="@string/close_application" />
 
-  <ImageButton
-      android:layout_width="wrap_content"
-      android:layout_height="wrap_content"
-      android:id="@+id/ibVoiceSearch"
-      android:src="@drawable/ic_mic_none_grey_900_36dp"
-      android:nextFocusRight="@+id/ibHistory"
-      android:nextFocusDown="@+id/vTabs"
-      android:background="@drawable/button_bg_selector"
-      android:layout_marginEnd="5dp"
-      android:layout_marginTop="5dp"
-      android:contentDescription="@string/voice_search" />
+  <!-- the buttons before the address -->
+  <LinearLayout
+      style="@style/Widget.TVBro.ToolbarGroup"
+      android:id="@+id/llNavigation" />
 
-  <ImageButton
-      android:id="@+id/ibHistory"
-      android:layout_width="wrap_content"
-      android:layout_height="wrap_content"
-      android:layout_marginTop="5dp"
-      android:layout_marginEnd="5dp"
-      android:background="@drawable/button_bg_selector"
-      android:contentDescription="@string/history"
-      android:nextFocusRight="@+id/ibFavorites"
-      android:nextFocusDown="@+id/vTabs"
-      android:src="@drawable/ic_history_grey_900_36dp"
-      />
+  <!-- the site button, the address (the focus stop between the buttons) and the mic -->
+  <com.phlox.tvwebbrowser.activity.main.view.AddressFieldLayout
+      android:id="@+id/llAddress"
+      android:layout_width="0dp"
+      android:layout_height="match_parent"
+      android:layout_weight="1"
+      android:layout_marginStart="@dimen/ds_space_gutter"
+      android:orientation="horizontal"
+      android:background="@drawable/ds_address_field_bg"
+      android:padding="@dimen/ds_border_hairline">
 
-  <ImageButton
-      android:layout_width="wrap_content"
-      android:layout_height="wrap_content"
-      android:id="@+id/ibFavorites"
-      android:src="@drawable/ic_star_border_grey_900_36dp"
-      android:nextFocusRight="@+id/ibDownloads"
-      android:nextFocusDown="@+id/vTabs"
-      android:background="@drawable/button_bg_selector"
-      android:layout_marginEnd="5dp"
-      android:layout_marginTop="5dp"
-      android:contentDescription="@string/favorites" />
+    <!-- sliders, or a warning sign on a page without a secure connection -->
+    <ImageButton
+        style="@style/Widget.TVBro.ImageButton.Ds.Field"
+        android:id="@+id/ibSite"
+        android:src="@drawable/ic_site"
+        android:nextFocusDown="@+id/vTabs"
+        android:contentDescription="@string/site_settings" />
 
-  <ImageButton
-      android:id="@+id/ibDownloads"
-      android:layout_width="wrap_content"
-      android:layout_height="wrap_content"
-      android:layout_marginTop="5dp"
-      android:layout_marginEnd="5dp"
-      android:background="@drawable/button_bg_selector"
-      android:contentDescription="@string/downloads"
-      android:nextFocusRight="@+id/ibIncognito"
-      android:nextFocusDown="@+id/vTabs"
-      android:src="@drawable/ic_file_download_grey_900"
-      />
+    <View style="@style/Widget.TVBro.FieldDivider" />
 
-  <com.phlox.tvwebbrowser.widgets.CheckableImageButton
-      android:id="@+id/ibIncognito"
-      android:layout_width="wrap_content"
-      android:layout_height="wrap_content"
-      android:layout_marginTop="5dp"
-      android:layout_marginEnd="5dp"
-      android:background="@drawable/button_bg_selector"
-      android:contentDescription="@string/incognito_mode"
-      android:nextFocusRight="@+id/ibSettings"
-      android:nextFocusDown="@+id/vTabs"
-      android:src="@drawable/ic_incognito"
-      />
+    <FrameLayout
+        android:id="@+id/flUrl"
+        android:layout_width="0dp"
+        android:layout_height="match_parent"
+        android:layout_weight="1"
+        android:focusable="true"
+        android:clickable="true"
+        android:nextFocusDown="@+id/vTabs"
+        android:contentDescription="@string/url_prompt">
 
-  <ImageButton
-      android:src="@drawable/ic_settings_grey_900_24dp"
-      android:layout_width="wrap_content"
-      android:layout_height="wrap_content"
-      android:nextFocusRight="@+id/etUrl"
-      android:nextFocusDown="@+id/vTabs"
-      android:id="@+id/ibSettings"
-      android:background="@drawable/button_bg_selector"
-      android:layout_marginEnd="5dp"
-      android:layout_marginTop="5dp"
-      android:contentDescription="@string/settings" />
+      <!-- focusable only while the address is edited: the address around it is the focus stop -->
+      <com.phlox.tvwebbrowser.activity.main.view.AddressEditText
+          style="@style/Widget.TVBro.Text.Address"
+          android:id="@+id/etUrl"
+          android:layout_width="match_parent"
+          android:layout_height="match_parent"
+          android:paddingStart="@dimen/ds_space_field_inset"
+          android:paddingEnd="@dimen/ds_space_field_inset"
+          android:gravity="center_vertical"
+          android:background="@null"
+          android:textCursorDrawable="@null"
+          android:textColor="?attr/tbColorDsInk"
+          android:textColorHint="?attr/tbColorDsInkFaint"
+          android:singleLine="true"
+          android:focusable="false"
+          android:focusableInTouchMode="false"
+          android:nextFocusDown="@+id/vTabs"
+          android:imeOptions="actionSearch|flagNoExtractUi"
+          android:hint="@string/url_prompt"
+          android:inputType="textFilter|textNoSuggestions|textUri"
+          android:importantForAutofill="no" />
+    </FrameLayout>
 
-  <FrameLayout
-      android:layout_width="match_parent"
-      android:layout_height="wrap_content"
-      android:layout_alignWithParentIfMissing="true"
-      android:background="@color/top_bar_background"
-      android:id="@+id/flUrl">
-    <EditText
-        android:layout_width="match_parent"
-        android:layout_height="wrap_content"
-        android:id="@+id/etUrl"
-        android:iconifiedByDefault="false"
-        android:textCursorDrawable="@null"
-        android:textColor="@color/default_url_color"
-        android:layout_marginTop="15dp"
-        android:imeOptions="actionSearch"
-        android:hint="@string/url_prompt"
-        android:inputType="textFilter|textNoSuggestions|textUri"
-        android:importantForAutofill="no" />
-  </FrameLayout>
+    <View
+        style="@style/Widget.TVBro.FieldDivider"
+        android:id="@+id/vVoiceSearchDivider" />
+
+    <ImageButton
+        style="@style/Widget.TVBro.ImageButton.Ds.Field"
+        android:id="@+id/ibVoiceSearch"
+        android:src="@drawable/ic_voice_search"
+        android:nextFocusDown="@+id/vTabs"
+        android:contentDescription="@string/voice_search" />
+  </com.phlox.tvwebbrowser.activity.main.view.AddressFieldLayout>
+
+  <!-- the buttons after the address, then ⋮ -->
+  <LinearLayout
+      style="@style/Widget.TVBro.ToolbarGroup"
+      android:id="@+id/llFunctions">
+
+    <!-- the less used actions (TvShell.showMoreMenu); selected (activated) while its menu is open -->
+    <ImageButton
+        style="@style/Widget.TVBro.ImageButton.Ds.Segment"
+        android:id="@+id/ibMore"
+        android:src="@drawable/ic_more_vert"
+        android:nextFocusDown="@+id/vTabs"
+        android:contentDescription="@string/more_actions" />
+  </LinearLayout>
 </merge>

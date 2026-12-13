@@ -1,5 +1,6 @@
 package com.phlox.tvwebbrowser.webengine.webview
 
+import android.content.Context
 import android.graphics.Bitmap
 import android.util.Log
 import android.webkit.WebResourceRequest
@@ -8,13 +9,14 @@ import android.webkit.WebView
 import com.phlox.tvwebbrowser.singleton.FaviconsPool
 import kotlinx.coroutines.runBlocking
 import java.io.ByteArrayOutputStream
+import java.io.IOException
+import java.net.URLConnection
 
 object HomePageHelper {
     private val TAG = HomePageHelper::class.java.simpleName
 
     fun shouldInterceptRequest(view: WebView, request: WebResourceRequest): WebResourceResponse? {
         Log.d(TAG, "shouldInterceptRequest: " + request.url)
-        val url = request.url.toString()
         //check is scheme is favicon
         if (request.url.scheme == "favicon") {
             val host = request.url.host ?: return null
@@ -30,17 +32,17 @@ object HomePageHelper {
             } else {
                 return WebResourceResponse(null, null, 404, "Not Found", null, null)
             }
-        } /*else if (url.startsWith(Config.HOME_PAGE_URL) &&
-            (url.endsWith(".svg") || url.endsWith(".png"))) {
-            //load images of tvbro.phlox.dev from assets for offline mode
-            val data = TVBro.instance.assets.open("pages/home" + request.url.path!!.replace("/appcontent/home", "")).use { it.readBytes() }
-            var imageType = url.substring(url.lastIndexOf(".") + 1)
-            if (imageType == "svg") {
-                imageType = "svg+xml"
-            }
-            return WebResourceResponse("image/" + imageType,
-                "utf-8", data.inputStream())
-        }*/
+        }
         return null
+    }
+
+    fun getWebResourceResponseFromAssets(context: Context, path: String): WebResourceResponse? {
+        return try {
+            val inputStream = context.assets.open(path)
+            val mimeType = URLConnection.guessContentTypeFromName(path) ?: "application/octet-stream"
+            WebResourceResponse(mimeType, "UTF-8", inputStream)
+        } catch (e: IOException) {
+            null
+        }
     }
 }

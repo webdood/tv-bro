@@ -27,15 +27,23 @@ interface HistoryDao {
     @Query("SELECT * FROM history ORDER BY time DESC LIMIT :limit")
     suspend fun last(limit: Int = 1): List<HistoryItem>
 
+    /** Of web pages only (not the links opened in other apps) */
+    @Query("SELECT * FROM history WHERE url LIKE 'http%' ORDER BY time DESC LIMIT :limit")
+    suspend fun lastPages(limit: Int): List<HistoryItem>
+
+    /** Of web pages only (not the links opened in other apps) */
     @SuppressWarnings(RoomWarnings.CURSOR_MISMATCH)
-    @Query("SELECT \"\" as id, title, url, favicon, count(url) as cnt , max(time) as time FROM history GROUP BY title, url, favicon ORDER BY cnt DESC, time DESC LIMIT 8")
+    @Query("SELECT \"\" as id, title, url, count(url) as cnt , max(time) as time FROM history WHERE url LIKE 'http%' GROUP BY title, url ORDER BY cnt DESC, time DESC LIMIT 8")
     suspend fun frequentlyUsedUrls(): List<HistoryItem>
 
-    @Query("SELECT * FROM history ORDER BY time DESC LIMIT 100 OFFSET :offset")
-    suspend fun allByLimitOffset(offset: Long): List<HistoryItem>
+    @Query("SELECT DISTINCT url FROM history")
+    suspend fun allUrls(): List<String>
 
-    @Query("SELECT * FROM history WHERE (title LIKE :titleQuery) OR (url LIKE :urlQuery) ORDER BY time DESC LIMIT 100")
-    suspend fun search(titleQuery: String, urlQuery: String): List<HistoryItem>
+    @Query("SELECT DISTINCT url FROM history WHERE url IN (:urls)")
+    suspend fun visitedAmong(urls: List<String>): List<String>
+
+    @Query("SELECT * FROM history ORDER BY time DESC")
+    suspend fun allByTime(): List<HistoryItem>
 
     @Query("UPDATE history SET title = :title WHERE id = :id")
     suspend fun updateTitle(id: Long, title: String)

@@ -3,66 +3,166 @@ package com.phlox.tvwebbrowser.widgets.cursor
 import android.animation.ValueAnimator
 import android.content.Context
 import android.graphics.Canvas
-import android.graphics.Color
-import android.graphics.Paint
 import android.graphics.Point
 import android.graphics.PointF
-import android.graphics.Rect
 import android.os.Handler
 import android.os.Looper
 import android.os.SystemClock
-import android.util.Log
 import android.view.KeyEvent
-import android.view.MotionEvent
 import android.view.View
 import android.view.ViewConfiguration
 import android.view.WindowManager
 import com.phlox.tvwebbrowser.AppContext
 import com.phlox.tvwebbrowser.Config
-import com.phlox.tvwebbrowser.utils.Utils
 
-class CursorDrawerDelegate(val context: Context, val surface: View) {
-    private var cursorRadius: Int = 0
-    private var cursorRadiusPressed: Int = 0
+/**
+ * The virtual cursor: movement, the selection keys, visibility timing, press and grab state.
+ * Movement comes as a direction vector ([setDirection]), not as keys: a `DPADNavigationEventsAdapter`
+ * makes it of the D-pad keys, the hat and the sticks of game controllers.
+ * The concrete work goes to collaborators: [CursorRenderer] (drawing), a [PointerEmulator] (the
+ * synthetic click/drag stream: a finger or a mouse, see [pointerMode]), [CursorScroller] (scrolling
+ * at the edges, including the scroll hack) and [PinchZoomGesture].
+ *
+ * [surface] is the view the cursor is drawn over and moves in; synthetic events go to [target].
+ */
+class CursorDrawerDelegate(val context: Context, val surface: View, private val target: PointerTarget) {
+    private val touchEmulator = TouchEmulator(target)
+    private val mouseEmulator = MouseEmulator(target)
+    private val renderer = CursorRenderer(context)
+    private val scroller = CursorScroller(surface, touchEmulator)
+    private val pinchZoom = PinchZoomGesture(surface, target)
+
+    /** The emulator [pointerMode] selects; every synthetic pointer event of the cursor goes through it */
+    private var pointer: PointerEmulator = touchEmulator
+
+    /**
+     * How the cursor talks to the page, a finger or a mouse. The engine sets it (a mouse for pages
+     * in the desktop view). Switching it ends the gesture in flight first.
+     */
+    var pointerMode: PointerMode = PointerMode.TOUCH
+        set(value) {
+            if (field == value) return
+            // the stream in flight belongs to the old emulator: it is closed before the swap, and
+            // the grab mode ends with it (it means another thing for the other mode)
+            cancelActiveGestures()
+            field = value
+            pointer = if (value == PointerMode.MOUSE) mouseEmulator else touchEmulator
+            scroller.pointer = pointer
+        }
+
     private var cursorRadiusAnimationMultiplier: Float = 1f
     /** Pixels/sec cap baseline from display width (see [init]); scaled by [Config.cursorMaxSpeedPercent]. */
     private var maxSpeedBaselinePx: Float = 0f
     private var scrollStartPadding = 100
-    private var cursorStrokeWidth: Float = 0f
-    private val cursorDirection = Point(0, 0)
+    /** Where the cursor moves, each component in -1..1; (0, 0) while it stands */
+    private val cursorDirection = PointF(0f, 0f)
     val cursorPosition = PointF(0f, 0f)
-    private val cursorSpeed = PointF(0f, 0f)
-    private val paint = Paint()
-    private var lastCursorUpdate = System.currentTimeMillis() - CURSOR_DISAPPEAR_TIMEOUT
+    /** Pixels per frame along [cursorDirection]: grows with the acceleration up to the cap */
+    private var cursorSpeed = 0f
+    private var lastCursorUpdate = SystemClock.uptimeMillis() - CURSOR_DISAPPEAR_TIMEOUT
+    /** The cursor is pressed: the click key is held, or a finger holds the page in the grab mode */
     private var dpadCenterPressed = false
-    internal var tmpPointF = PointF()
+    /**
+     * The cursor is pressed but the press is not sent yet; it waits for the cursor to move (a drag).
+     * A mouse cannot cancel a press: its release is a click, and GeckoView keeps the pressed element
+     * `:active` after a cancel. So the press of the click key in [PointerMode.MOUSE] waits for the
+     * cursor to move or the key to go up (a click), and a long press, which opens the menu of the
+     * cursor, leaves nothing in the page. The finger of the grab mode waits too: one that stood still
+     * would be a long press of the page.
+     */
+    private var pressPending = false
+    /** Where the press in the page started */
+    private val pressPoint = PointF()
+    private val touchSlop = ViewConfiguration.get(context).scaledTouchSlop
+    /** The part of a pixel the grab mode of a mouse has not scrolled yet */
+    private val scrollRemainder = PointF()
+    private val tmpPointF = PointF()
     var callback: Callback? = null
-    var customScrollCallback: CustomScrollCallback? = null
+    var customScrollCallback: CustomScrollCallback?
+        get() = scroller.customScrollCallback
+        set(value) {
+            scroller.customScrollCallback = value
+        }
     private val cursorHideRunnable = Runnable { surface.invalidate() }
     private val mainHandler = Handler(Looper.getMainLooper())
-    private var scrollHackStarted = false
-    private val scrollHackCoords = PointF()
-    private val scrollHackActiveRect = Rect()
+    /**
+     * The grab mode, turned on from the menu of the cursor and left with the click key or Back. As a
+     * finger it holds the page and the cursor drags it. As a mouse, where a held button would select
+     * text, it scrolls: the cursor stands and the directions turn the wheel over the element under it.
+     */
     private var grabMode = false
-    private var downTime: Long = 0L
+        set(value) {
+            if (field == value) return
+            field = value
+            callback?.onGrabModeChanged(value)
+        }
 
     //handle long press
     private val longPressRunnable = Runnable {
-        // End the synthetic finger stream before clearing state. Otherwise WebView still has an
+        // The view left its window while the key was held (another tab shown, the view dropped):
+        // its keyDispatcherState is null then, and there is no page to show a menu for
+        if (!surface.isAttachedToWindow) {
+            cancelActiveGestures()
+            return@Runnable
+        }
+        // End the synthetic pointer stream before clearing state. Otherwise the page still has an
         // active pointer while dpadCenterPressed is false — scroll-hack or the next frame can inject
         // another ACTION_DOWN, which yields ACTION_CANCEL + ACTION_DOWN and a spurious tap.
         if (dpadCenterPressed) {
-            dispatchMotionEvent(cursorPosition.x, cursorPosition.y, MotionEvent.ACTION_CANCEL)
-            dpadCenterPressed = false
+            endPress(cancel = true)
+            if (pointerMode == PointerMode.MOUSE && target.contextClickOnLongPress) {
+                pointer.contextClick(cursorPosition.x, cursorPosition.y)
+            }
         }
-        surface.keyDispatcherState.reset(this@CursorDrawerDelegate)
+        surface.keyDispatcherState?.reset(this@CursorDrawerDelegate)
         grabMode = false
         callback?.onLongPress(cursorPosition.x.toInt(), cursorPosition.y.toInt())
     }
 
+    /** The click key went down: a finger touches at once, a mouse waits (see [pressPending]) */
+    private fun startPress() {
+        dpadCenterPressed = true
+        if (pointerMode == PointerMode.MOUSE) {
+            pressPending = true
+            // A mouse hovers where it presses. The cursor may not have moved since the page loaded,
+            // and a long press needs the page to know the element under it well before the menu
+            // asks (WebView finds the link of the menu from the last hovered element).
+            pointer.move(cursorPosition.x, cursorPosition.y, false)
+        } else {
+            pressPoint.set(cursorPosition)
+            pointer.press(cursorPosition.x, cursorPosition.y)
+        }
+    }
+
+    /** Sends the press that waited, at the point where it began */
+    private fun flushPendingPress(x: Float, y: Float) {
+        if (pressPending) {
+            pressPending = false
+            pressPoint.set(x, y)
+            pointer.press(x, y)
+        }
+    }
+
+    /** Releases (a click) or cancels the press; a press that did not start is clicked or dropped */
+    private fun endPress(cancel: Boolean) {
+        if (!dpadCenterPressed) return
+        dpadCenterPressed = false
+        if (pressPending) {
+            pressPending = false
+            if (!cancel) {
+                pointer.press(cursorPosition.x, cursorPosition.y)
+                pointer.release(cursorPosition.x, cursorPosition.y)
+            }
+        } else if (cancel) {
+            pointer.cancel(cursorPosition.x, cursorPosition.y)
+        } else {
+            pointer.release(cursorPosition.x, cursorPosition.y)
+        }
+    }
+
     private val isCursorDisappear: Boolean
         get() {
-            val newTime = System.currentTimeMillis()
+            val newTime = SystemClock.uptimeMillis()
             return newTime - lastCursorUpdate > CURSOR_DISAPPEAR_TIMEOUT
         }
 
@@ -73,6 +173,7 @@ class CursorDrawerDelegate(val context: Context, val surface: View) {
 
     interface Callback {
         fun onLongPress(x: Int, y: Int)
+        fun onGrabModeChanged(grabMode: Boolean) {}
     }
 
     interface CustomScrollCallback {
@@ -80,23 +181,48 @@ class CursorDrawerDelegate(val context: Context, val surface: View) {
     }
 
     fun init() {
-        paint.isAntiAlias = true
         val wm = context.getSystemService(Context.WINDOW_SERVICE) as WindowManager
-        val display = wm.defaultDisplay
         val displaySize = Point()
-        display.getSize(displaySize)
-        cursorStrokeWidth = (displaySize.x / 400).toFloat()
-        cursorRadius = displaySize.x / 100
-        cursorRadiusPressed = cursorRadius - Utils.D2P(context, 5f).toInt()
+        @Suppress("DEPRECATION")
+        wm.defaultDisplay.getSize(displaySize)
         maxSpeedBaselinePx = (displaySize.x / 25).toFloat()
         scrollStartPadding = displaySize.x / 15
     }
 
     fun onSizeChanged(w: Int, h: Int, ow: Int, oh: Int) {
         cursorPosition.set(w / 2.0f, h / 2.0f)
-        scrollHackActiveRect.set(0, 0, surface.width, surface.height)
-        scrollHackActiveRect.inset(SCROLL_HACK_PADDING, SCROLL_HACK_PADDING)
+        scroller.onSizeChanged(w, h)
         scheduleCursorHide()
+    }
+
+    /** Shows the cursor at the point of the surface (kept inside it) */
+    fun moveTo(x: Float, y: Float) {
+        cursorPosition.set(bound(x, 0f, (surface.width - 1).toFloat()), bound(y, 0f, (surface.height - 1).toFloat()))
+        if (!dpadCenterPressed) {
+            // a mouse hovers the new place, a finger in the air reports nothing
+            pointer.move(cursorPosition.x, cursorPosition.y, false)
+        }
+        animateAppearing()
+    }
+
+    /**
+     * Ends everything the page still believes is in flight (the press, the scroll hack, the hover
+     * of a mouse) and stops the movement. Called when the cursor is turned off or its [pointerMode]
+     * changes: from then on the key up events can no longer reach the cursor, so without this the
+     * page would keep a stuck pointer. The grab mode ends too.
+     */
+    fun cancelActiveGestures() {
+        surface.removeCallbacks(longPressRunnable)
+        surface.removeCallbacks(cursorUpdateRunnable)
+        endPress(cancel = true)
+        grabMode = false
+        scroller.cancelScrollHack()
+        pointer.detach()
+        cursorDirection.set(0f, 0f)
+        cursorSpeed = 0f
+        // null while the view is not attached to a window
+        surface.keyDispatcherState?.reset(this)
+        surface.postInvalidate()
     }
 
     fun canHandleBackNavigation(): Boolean {
@@ -109,93 +235,52 @@ class CursorDrawerDelegate(val context: Context, val surface: View) {
         }
     }
 
+    /**
+     * Sets where the cursor moves: [x] and [y] in -1..1 (left and up are negative). Keys and the hat
+     * give whole steps (a diagonal is (1, 1)), a stick its deflection. The speed grows with the
+     * acceleration of the settings up to their cap and is scaled by the vector, so a new vector
+     * steers the moving cursor without stopping it; (0, 0) stops it at once. A cursor that is hidden
+     * shows again when it starts moving.
+     */
+    fun setDirection(x: Float, y: Float) {
+        val newX = bound(x, 1f)
+        val newY = bound(y, 1f)
+        val wasMoving = cursorDirection.x != 0f || cursorDirection.y != 0f
+        cursorDirection.set(newX, newY)
+        if (newX == 0f && newY == 0f) {
+            if (wasMoving) {
+                // the next frame ends the loop and schedules the hiding
+                cursorSpeed = 0f
+                scroller.cancelScrollHack()
+            }
+            return
+        }
+        if (!wasMoving) {
+            // Only a start stamps the time: sticks report many times a frame, and the
+            // acceleration of a frame comes from the time since the previous one
+            lastCursorUpdate = SystemClock.uptimeMillis()
+            surface.removeCallbacks(cursorUpdateRunnable)
+            surface.post(cursorUpdateRunnable)
+        }
+    }
+
+    /** The selection keys (a press of the cursor); directions come through [setDirection] */
     fun dispatchKeyEvent(event: KeyEvent): Boolean {
-        //Log.d(TAG, "dispatchKeyEvent: $event")
         when (event.keyCode) {
-            KeyEvent.KEYCODE_DPAD_LEFT -> {
-                if (event.action == KeyEvent.ACTION_DOWN) {
-                    handleDirectionKeyEvent(event, -1, UNCHANGED, true)
-                } else if (event.action == KeyEvent.ACTION_UP) {
-                    handleDirectionKeyEvent(event, 0, UNCHANGED, false)
-                }
-                return true
-            }
-            KeyEvent.KEYCODE_DPAD_RIGHT -> {
-                if (event.action == KeyEvent.ACTION_DOWN) {
-                    handleDirectionKeyEvent(event, 1, UNCHANGED, true)
-                } else if (event.action == KeyEvent.ACTION_UP) {
-                    handleDirectionKeyEvent(event, 0, UNCHANGED, false)
-                }
-                return true
-            }
-            KeyEvent.KEYCODE_DPAD_UP -> {
-                if (event.action == KeyEvent.ACTION_DOWN) {
-                    handleDirectionKeyEvent(event, UNCHANGED, -1, true)
-                } else if (event.action == KeyEvent.ACTION_UP) {
-                    handleDirectionKeyEvent(event, UNCHANGED, 0, false)
-                }
-                return true
-            }
-            KeyEvent.KEYCODE_DPAD_DOWN -> {
-                if (event.action == KeyEvent.ACTION_DOWN) {
-                    handleDirectionKeyEvent(event, UNCHANGED, 1, true)
-                } else if (event.action == KeyEvent.ACTION_UP) {
-                    handleDirectionKeyEvent(event, UNCHANGED, 0, false)
-                }
-                return true
-            }
-
-            KeyEvent.KEYCODE_DPAD_UP_LEFT -> {
-                if (event.action == KeyEvent.ACTION_DOWN) {
-                    handleDirectionKeyEvent(event, -1, -1, true)
-                } else if (event.action == KeyEvent.ACTION_UP) {
-                    handleDirectionKeyEvent(event, 0, 0, false)
-                }
-                return true
-            }
-
-            KeyEvent.KEYCODE_DPAD_UP_RIGHT -> {
-                if (event.action == KeyEvent.ACTION_DOWN) {
-                    handleDirectionKeyEvent(event, 1, -1, true)
-                } else if (event.action == KeyEvent.ACTION_UP) {
-                    handleDirectionKeyEvent(event, 0, 0, false)
-                }
-                return true
-            }
-
-            KeyEvent.KEYCODE_DPAD_DOWN_LEFT -> {
-                if (event.action == KeyEvent.ACTION_DOWN) {
-                    handleDirectionKeyEvent(event, -1, 1, true)
-                } else if (event.action == KeyEvent.ACTION_UP) {
-                    handleDirectionKeyEvent(event, 0, 0, false)
-                }
-                return true
-            }
-
-            KeyEvent.KEYCODE_DPAD_DOWN_RIGHT -> {
-                if (event.action == KeyEvent.ACTION_DOWN) {
-                    handleDirectionKeyEvent(event, 1, 1, true)
-                } else if (event.action == KeyEvent.ACTION_UP) {
-                    handleDirectionKeyEvent(event, 0, 0, false)
-                }
-                return true
-            }
             KeyEvent.KEYCODE_DPAD_CENTER, KeyEvent.KEYCODE_ENTER, KeyEvent.KEYCODE_NUMPAD_ENTER, KeyEvent.KEYCODE_BUTTON_A -> {
-                // [DPADNavigationEventsAdapter] may emit several selection key codes for one physical
-                // click; each is a distinct KeyEvent so keyDispatcherState.isTracking is per-key.
-                // Map them to a single touch DOWN/UP stream.
+                // All selection keys are one press of the cursor; keyDispatcherState tracks each key
+                // code apart, so a second one held during a press does not start another.
                 if (event.action == KeyEvent.ACTION_DOWN &&
                     event.repeatCount == 0 &&
                     !surface.keyDispatcherState.isTracking(event)
                 ) {
                     if (grabMode) {
+                        // the key only leaves the grab mode, the page does not get it
                         exitGrabMode()
-                        return false
                     } else {
                         surface.keyDispatcherState.startTracking(event, this)
                         if (!isCursorDisappear && !dpadCenterPressed) {
-                            dpadCenterPressed = true
-                            dispatchMotionEvent(cursorPosition.x, cursorPosition.y, MotionEvent.ACTION_DOWN)
+                            startPress()
                             surface.postInvalidate()
                             surface.postDelayed(longPressRunnable, LONG_PRESS_TIMEOUT)
                         }
@@ -206,14 +291,11 @@ class CursorDrawerDelegate(val context: Context, val surface: View) {
                     if (grabMode) {
                         //nop
                     } else if (isCursorDisappear) {
-                        lastCursorUpdate = System.currentTimeMillis()
+                        lastCursorUpdate = SystemClock.uptimeMillis()
                         surface.postInvalidate()
                         scheduleCursorHide()
                     } else {
-                        if (dpadCenterPressed) {
-                            dispatchMotionEvent(cursorPosition.x, cursorPosition.y, MotionEvent.ACTION_UP)
-                            dpadCenterPressed = false
-                        }
+                        endPress(cancel = false)
                         surface.postInvalidate()
                     }
                 }
@@ -224,90 +306,25 @@ class CursorDrawerDelegate(val context: Context, val surface: View) {
         return false
     }
 
-    private fun dispatchMotionEvent(x: Float, y: Float, action: Int, pointerId: Int = 0) {
-        if (action == MotionEvent.ACTION_DOWN || action == MotionEvent.ACTION_POINTER_DOWN) {
-            downTime = SystemClock.uptimeMillis()
-        }
-        val eventTime = SystemClock.uptimeMillis()
-        val properties = arrayOfNulls<MotionEvent.PointerProperties>(1)
-        val pp1 = MotionEvent.PointerProperties()
-        pp1.id = pointerId
-        pp1.toolType = MotionEvent.TOOL_TYPE_FINGER
-        properties[0] = pp1
-        val pointerCoords = arrayOfNulls<MotionEvent.PointerCoords>(1)
-        val pc1 = MotionEvent.PointerCoords()
-        pc1.x = x
-        pc1.y = y
-        pc1.pressure = 1f
-        pc1.size = 1f
-        pointerCoords[0] = pc1
-        val motionEvent = MotionEvent.obtain(downTime, eventTime,
-            action, 1, properties,
-            pointerCoords, 0, 0, 1f, 1f, 0, 0, 0, 0)
-        try {
-            surface.dispatchTouchEvent(motionEvent)
-        } finally {
-            motionEvent.recycle()
-        }
+    /**
+     * Clicks where the cursor stands, as a short press of the click key does, but at once and also while the cursor
+     * is not drawn: in the direct navigation mode it keeps its place, so a page whose controls take only a pointer
+     * (a player in a frame of another site, which keys of the page do not reach) is clicked without leaving the mode.
+     * [showCursor] (the cursor mode) shows the cursor where it clicked; without it a mouse leaves the page after the
+     * click, so the controls a hover keeps shown (those of players) hide as they do for a mouse that went away.
+     * @return false while the cursor is pressed or in the grab mode (the click key ends that)
+     */
+    fun click(showCursor: Boolean): Boolean {
+        if (dpadCenterPressed || grabMode) return false
+        val x = cursorPosition.x
+        val y = cursorPosition.y
+        // a mouse hovers where it clicks, as a page expects of one
+        if (pointerMode == PointerMode.MOUSE) pointer.move(x, y, false)
+        pointer.press(x, y)
+        pointer.release(x, y)
+        if (showCursor) animateAppearing() else pointer.detach()
+        return true
     }
-
-    private fun handleDirectionKeyEvent(event: KeyEvent, x: Int, y: Int, keyDown: Boolean) {
-        lastCursorUpdate = System.currentTimeMillis()
-        if (keyDown) {
-            if (surface.keyDispatcherState.isTracking(event)) {
-                return
-            }
-            surface.removeCallbacks(cursorUpdateRunnable)
-            surface.post(cursorUpdateRunnable)
-            surface.keyDispatcherState.startTracking(event, this)
-        } else {
-            surface.keyDispatcherState.handleUpEvent(event)
-            cursorSpeed.set(0f, 0f)
-            if (scrollHackStarted) {
-                dispatchMotionEvent(scrollHackCoords.x, scrollHackCoords.y, MotionEvent.ACTION_CANCEL)
-                scrollHackStarted = false
-            }
-        }
-
-        cursorDirection.set(if (x == UNCHANGED) cursorDirection.x else x, if (y == UNCHANGED) cursorDirection.y else y)
-    }
-
-    private fun scrollWebViewBy(scrollX: Int, scrollY: Int) {
-        if (scrollX == 0 && scrollY == 0) {
-            return
-        }
-
-        if ((scrollX != 0 && surface.canScrollHorizontally(scrollX)) || (scrollY != 0 && surface.canScrollVertically(scrollY))) {
-            surface.scrollTo(surface.scrollX + scrollX, surface.scrollY + scrollY)
-        } else if (customScrollCallback != null && customScrollCallback?.onScroll(scrollX, scrollY) == true) {
-            return
-        } else if (USE_SCROLL_HACK && !dpadCenterPressed) {
-            var justStarted = false
-            if (!scrollHackStarted) {
-                scrollHackCoords.set(
-                    bound(cursorPosition.x, scrollHackActiveRect.left.toFloat(), scrollHackActiveRect.right.toFloat()),
-                    bound(cursorPosition.y, scrollHackActiveRect.top.toFloat(), scrollHackActiveRect.bottom.toFloat()))
-                dispatchMotionEvent(scrollHackCoords.x, scrollHackCoords.y, MotionEvent.ACTION_DOWN)
-                scrollHackStarted = true
-                justStarted = true
-            }
-            scrollHackCoords.x -= scrollX
-            scrollHackCoords.y -= scrollY
-            if (scrollHackCoords.x < scrollHackActiveRect.left || scrollHackCoords.x >= scrollHackActiveRect.right ||
-                scrollHackCoords.y < scrollHackActiveRect.top || scrollHackCoords.y >= scrollHackActiveRect.bottom) {
-                scrollHackCoords.x += scrollX
-                scrollHackCoords.y += scrollY
-                dispatchMotionEvent(scrollHackCoords.x, scrollHackCoords.y, MotionEvent.ACTION_CANCEL)
-                scrollHackStarted = false
-                if (!justStarted) {
-                    scrollWebViewBy(scrollX, scrollY)
-                }
-                return
-            }
-            dispatchMotionEvent(scrollHackCoords.x, scrollHackCoords.y, MotionEvent.ACTION_MOVE)
-        }
-    }
-
 
     private fun bound(value: Float, max: Float): Float {
         return if (value > max) {
@@ -329,41 +346,55 @@ class CursorDrawerDelegate(val context: Context, val surface: View) {
         }
     }
 
+    /** The UI covers the page (the TV bar is open): the cursor is not drawn */
+    var hidden = false
+        set(value) {
+            if (field == value) return
+            field = value
+            surface.postInvalidate()
+        }
+
+    /** The cursor is drawn on the surface */
+    val drawsCursor: Boolean
+        get() = !hidden && (grabMode || !isCursorDisappear)
+
     fun dispatchDraw(canvas: Canvas) {
-        if (grabMode || !isCursorDisappear) {
-            val cx = cursorPosition.x
-            val cy = cursorPosition.y
-            val radius = if (dpadCenterPressed) cursorRadiusPressed else
-                    (cursorRadius * cursorRadiusAnimationMultiplier)
-
-            paint.color = when {
-                grabMode -> Color.argb(128, 200, 200, 255)
-                else -> Color . argb (128, 255, 255, 255)
+        if (drawsCursor) {
+            val grab = when {
+                !grabMode -> CursorRenderer.Grab.NONE
+                grabScrolls -> CursorRenderer.Grab.SCROLL
+                else -> CursorRenderer.Grab.DRAG
             }
-            paint.style = Paint.Style.FILL
-            canvas.drawCircle(cx, cy, radius.toFloat(), paint)
-
-            paint.color = Color.GRAY
-            paint.strokeWidth = cursorStrokeWidth
-            paint.style = Paint.Style.STROKE
-            canvas.drawCircle(cx, cy, radius.toFloat(), paint)
-
-            if (grabMode) {
-                val halfRadius = radius.toFloat() / 2
-                canvas.drawLine(cx - halfRadius, cy, cx + halfRadius, cy, paint)
-                canvas.drawLine(cx, cy - halfRadius, cx, cy + halfRadius, paint)
-            }
+            renderer.draw(canvas, cursorPosition, dpadCenterPressed, grab, cursorRadiusAnimationMultiplier)
         }
     }
 
+    /** The grab mode scrolls under a standing cursor ([PointerMode.MOUSE]) rather than dragging */
+    private val grabScrolls: Boolean
+        get() = pointerMode == PointerMode.MOUSE
+
+    /** Turns the grab mode on, see [grabMode] */
     fun goToGrabMode() {
+        if (grabMode) return
+        // a press of the click key in flight belongs to a click, not to the grab
+        surface.removeCallbacks(longPressRunnable)
+        endPress(cancel = true)
+        scrollRemainder.set(0f, 0f)
         grabMode = true
+        if (!grabScrolls) {
+            // the finger touches the page when the cursor starts to move
+            dpadCenterPressed = true
+            pressPending = true
+        }
         surface.postInvalidate()
     }
 
     fun exitGrabMode() {
-        dispatchMotionEvent(cursorPosition.x, cursorPosition.y, MotionEvent.ACTION_UP)
-        dpadCenterPressed = false
+        if (!grabMode) return
+        // A drag ends where it is (a release, as a finger lifted). A finger that did not move past
+        // the touch slop is cancelled instead: its release would be a tap.
+        val moved = PointF.length(cursorPosition.x - pressPoint.x, cursorPosition.y - pressPoint.y)
+        endPress(cancel = pressPending || moved < touchSlop)
         grabMode = false
         surface.postInvalidate()
     }
@@ -372,29 +403,37 @@ class CursorDrawerDelegate(val context: Context, val surface: View) {
         override fun run() {
             mainHandler.removeCallbacks(cursorHideRunnable)
 
-            val newTime = System.currentTimeMillis()
+            val newTime = SystemClock.uptimeMillis()
             val dTime = newTime - lastCursorUpdate
             lastCursorUpdate = newTime
 
-            val cfg = AppContext.provideConfig()
-            val speedCap = maxSpeedBaselinePx * (cfg.cursorMaxSpeedPercent / 100f)
-            val accelerationFactor = 0.05f * (cfg.cursorAccelerationPercent / 100f) * dTime
-            //float decelerationFactor = 1 - Math.min(0.5f, 0.005f * dTime);
-            cursorSpeed.set(bound(cursorSpeed.x/* * decelerationFactor*/ + bound(cursorDirection.x.toFloat(), 1f) * accelerationFactor, speedCap),
-                bound(cursorSpeed.y/* * decelerationFactor*/ + bound(cursorDirection.y.toFloat(), 1f) * accelerationFactor, speedCap))
-            if (Math.abs(cursorSpeed.x) < 0.1f) cursorSpeed.x = 0f
-            if (Math.abs(cursorSpeed.y) < 0.1f) cursorSpeed.y = 0f
-            if (cursorDirection.x == 0 && cursorDirection.y == 0 && cursorSpeed.x == 0f && cursorSpeed.y == 0f) {
-                if (scrollHackStarted) {
-                    dispatchMotionEvent(scrollHackCoords.x, scrollHackCoords.y, MotionEvent.ACTION_CANCEL)
-                    scrollHackStarted = false
-                }
+            if (cursorDirection.x == 0f && cursorDirection.y == 0f) {
+                cursorSpeed = 0f
+                scroller.cancelScrollHack()
                 scheduleCursorHide()
                 return
             }
-            tmpPointF.set(cursorPosition)
-            cursorPosition.offset(cursorSpeed.x, cursorSpeed.y)
+            val cfg = AppContext.provideConfig()
+            val speedCap = maxSpeedBaselinePx * (cfg.cursorMaxSpeedPercent / 100f)
+            val acceleration = 0.05f * (cfg.cursorAccelerationPercent / 100f) * dTime
+            cursorSpeed = (cursorSpeed + acceleration).coerceAtMost(speedCap)
+            // each axis reaches the cap together with the speed, as when the axes were apart
+            val speedX = cursorDirection.x * cursorSpeed
+            val speedY = cursorDirection.y * cursorSpeed
             surface.removeCallbacks(longPressRunnable)
+            if (grabMode && grabScrolls) {
+                // the cursor stands and the page under it scrolls at the speed it would move at
+                scrollRemainder.offset(speedX, speedY)
+                val dx = scrollRemainder.x.toInt()
+                val dy = scrollRemainder.y.toInt()
+                scrollRemainder.offset(-dx.toFloat(), -dy.toFloat())
+                scroller.scrollBy(dx, dy, cursorPosition, allowScrollHack = true)
+                surface.invalidate()
+                surface.post(this)
+                return
+            }
+            tmpPointF.set(cursorPosition)
+            cursorPosition.offset(speedX, speedY)
             if (cursorPosition.x < 0) {
                 cursorPosition.x = 0f
             } else if (cursorPosition.x > surface.width - 1) {
@@ -408,31 +447,34 @@ class CursorDrawerDelegate(val context: Context, val surface: View) {
             var dx = 0
             var dy = 0
             if (cursorPosition.y > surface.height - scrollStartPadding) {
-                if (cursorSpeed.y > 0) {
-                    dy = cursorSpeed.y.toInt()
+                if (speedY > 0) {
+                    dy = speedY.toInt()
                 }
             } else if (cursorPosition.y < scrollStartPadding) {
-                if (cursorSpeed.y < 0) {
-                    dy = cursorSpeed.y.toInt()
+                if (speedY < 0) {
+                    dy = speedY.toInt()
                 }
             }
             if (cursorPosition.x > surface.width - scrollStartPadding) {
-                if (cursorSpeed.x > 0) {
-                    dx = cursorSpeed.x.toInt()
+                if (speedX > 0) {
+                    dx = speedX.toInt()
                 }
             } else if (cursorPosition.x < scrollStartPadding) {
-                if (cursorSpeed.x < 0) {
-                    dx = cursorSpeed.x.toInt()
+                if (speedX < 0) {
+                    dx = speedX.toInt()
                 }
             }
             if (dx != 0 || dy != 0) {
-                scrollWebViewBy(dx, dy)
+                // The scroll hack stays off while "click" is held (it would open a second synthetic
+                // touch stream on top of the drag). A mouse ignores it: its wheel is no gesture.
+                scroller.scrollBy(dx, dy, cursorPosition, allowScrollHack = !dpadCenterPressed)
             }
-            // Touch MOVE only while "click" is held (scroll-hack uses its own touch at scrollHackCoords).
-            if (dpadCenterPressed &&
-                (tmpPointF.x != cursorPosition.x || tmpPointF.y != cursorPosition.y)
-            ) {
-                dispatchMotionEvent(cursorPosition.x, cursorPosition.y, MotionEvent.ACTION_MOVE)
+            // A finger reports a move only while "click" is held (the scroll hack runs its own
+            // stream), a mouse hovers the rest of the time
+            if (tmpPointF.x != cursorPosition.x || tmpPointF.y != cursorPosition.y) {
+                // a drag starts where the key went down
+                flushPendingPress(tmpPointF.x, tmpPointF.y)
+                pointer.move(cursorPosition.x, cursorPosition.y, dpadCenterPressed)
             }
 
             surface.invalidate()
@@ -440,16 +482,18 @@ class CursorDrawerDelegate(val context: Context, val surface: View) {
         }
     }
 
-    fun tryZoomIn() {
-        generateZoomGesture(true)
+    /** [onEnd] is called when the fingers are lifted, not if another pinch is in progress */
+    fun tryZoomIn(onEnd: (() -> Unit)? = null) {
+        pinchZoom.start(zoomIn = true, onEnd)
     }
 
-    fun tryZoomOut() {
-        generateZoomGesture(false)
+    /** [onEnd] is called when the fingers are lifted, not if another pinch is in progress */
+    fun tryZoomOut(onEnd: (() -> Unit)? = null) {
+        pinchZoom.start(zoomIn = false, onEnd)
     }
 
     fun animateAppearing() {
-        lastCursorUpdate = System.currentTimeMillis()
+        lastCursorUpdate = SystemClock.uptimeMillis()
         scheduleCursorHide()
         cursorRadiusAnimationMultiplier = 2f
         val animator = ValueAnimator.ofFloat(2f, 1f)
@@ -461,199 +505,19 @@ class CursorDrawerDelegate(val context: Context, val surface: View) {
         animator.start()
     }
 
-    //https://stackoverflow.com/questions/11523423/how-to-generate-zoom-pinch-gesture-for-testing-for-android
-    var pinchZoomStartTime = 0L
-    val pinchZoomDuration = 1000
-    var pinchZoomIn = true
-    val zoomFactor = 0.1f
-    private fun generateZoomGesture(pinchZoomIn: Boolean) {
-        if (pinchZoomStartTime != 0L) {
-            return
-        }
-        this.pinchZoomIn = pinchZoomIn
-        this.pinchZoomStartTime = System.currentTimeMillis()
-        val deltaX = zoomFactor / 2f * surface.height
-        val deltaY = zoomFactor / 2f * surface.height
-        val deltaX2 = deltaX / 2f
-        val deltaY2 = deltaY / 2f
-        val startPoint1: PointF = if (pinchZoomIn) {
-            PointF(surface.width / 2f - deltaX2, surface.height / 2f - deltaY2)
-        } else {
-            PointF(surface.width / 2f - deltaX, surface.height / 2f - deltaY)
-        }
-        val startPoint2: PointF = if (pinchZoomIn) {
-            PointF(surface.width / 2f + deltaX2, surface.height / 2f + deltaY2)
-        } else {
-            PointF(surface.width / 2f + deltaX, surface.height / 2f + deltaY)
-        }
-        var event: MotionEvent?
-        val eventX1: Float = startPoint1.x
-        val eventY1: Float = startPoint1.y
-        val eventX2: Float = startPoint2.x
-        val eventY2: Float = startPoint2.y
-
-        // specify the property for the two touch points
-        val properties = arrayOfNulls<MotionEvent.PointerProperties>(2)
-        val pp1 = MotionEvent.PointerProperties()
-        pp1.id = 0
-        pp1.toolType = MotionEvent.TOOL_TYPE_FINGER
-        val pp2 = MotionEvent.PointerProperties()
-        pp2.id = 1
-        pp2.toolType = MotionEvent.TOOL_TYPE_FINGER
-        properties[0] = pp1
-        properties[1] = pp2
-
-        //specify the coordinations of the two touch points
-        //NOTE: you MUST set the pressure and size value, or it doesn't work
-        val pointerCoords = arrayOfNulls<MotionEvent.PointerCoords>(2)
-        val pc1 = MotionEvent.PointerCoords()
-        pc1.x = eventX1
-        pc1.y = eventY1
-        pc1.pressure = 1f
-        pc1.size = 1f
-        val pc2 = MotionEvent.PointerCoords()
-        pc2.x = eventX2
-        pc2.y = eventY2
-        pc2.pressure = 1f
-        pc2.size = 1f
-        pointerCoords[0] = pc1
-        pointerCoords[1] = pc2
-
-        //////////////////////////////////////////////////////////////
-        // events sequence of zoom gesture
-        // 1. send ACTION_DOWN event of one start point
-        // 2. send ACTION_POINTER_2_DOWN of two start points
-        // 3. send ACTION_MOVE of two middle points
-        // 4. repeat step 3 with updated middle points (x,y),
-        //      until reach the end points
-        // 5. send ACTION_POINTER_2_UP of two end points
-        // 6. send ACTION_UP of one end point
-        //////////////////////////////////////////////////////////////
-
-        // step 1
-        event = MotionEvent.obtain(
-            pinchZoomStartTime, pinchZoomStartTime,
-            MotionEvent.ACTION_DOWN, 1, properties,
-            pointerCoords, 0, 0, 1f, 1f, 0, 0, 0, 0
-        )
-        surface.dispatchTouchEvent(event)
-
-        //step 2
-        event = MotionEvent.obtain(
-            pinchZoomStartTime, pinchZoomStartTime,
-            MotionEvent.ACTION_POINTER_2_DOWN, 2,
-            properties, pointerCoords, 0, 0, 1f, 1f, 0, 0, 0, 0
-        )
-        surface.dispatchTouchEvent(event)
-
-        surface.post(pinchZoomRunnable)
-    }
-
     fun hideCursor() {
-        if (dpadCenterPressed) {
-            dispatchMotionEvent(cursorPosition.x, cursorPosition.y, MotionEvent.ACTION_UP)
-            dpadCenterPressed = false
+        if (grabMode) {
+            exitGrabMode()
+        } else {
+            // a press already in the page is released as before, a mouse press that waited is dropped
+            endPress(cancel = pressPending)
         }
-        grabMode = false
-        lastCursorUpdate = System.currentTimeMillis() - CURSOR_DISAPPEAR_TIMEOUT
+        lastCursorUpdate = SystemClock.uptimeMillis() - CURSOR_DISAPPEAR_TIMEOUT
         surface.postInvalidate()
     }
 
-    private val pinchZoomRunnable: Runnable by lazy {
-        object : Runnable {
-            override fun run() {
-                if (pinchZoomStartTime == 0L) {
-                    return
-                }
-                val deltaX = zoomFactor / 2 * surface.height
-                val deltaY = zoomFactor / 2 * surface.height
-                val deltaX2 = deltaX / 2
-                val deltaY2 = deltaY / 2
-                val startPoint1: PointF = if (pinchZoomIn) {
-                    PointF(surface.width / 2f - deltaX2, surface.height / 2f - deltaY2)
-                } else {
-                    PointF(surface.width / 2f - deltaX, surface.height / 2f - deltaY)
-                }
-                val startPoint2: PointF = if (pinchZoomIn) {
-                    PointF(surface.width / 2f + deltaX2, surface.height / 2f + deltaY2)
-                } else {
-                    PointF(surface.width / 2f + deltaX, surface.height / 2f + deltaY)
-                }
-                val endPoint1: PointF = if (pinchZoomIn) {
-                    PointF(surface.width / 2f - deltaX, surface.height / 2f - deltaY)
-                } else {
-                    PointF(surface.width / 2f - deltaX2, surface.height / 2f - deltaY2)
-                }
-                val endPoint2: PointF = if (pinchZoomIn) {
-                    PointF(surface.width / 2f + deltaX, surface.height / 2f + deltaY)
-                } else {
-                    PointF(surface.width / 2f + deltaX2, surface.height / 2f + deltaY2)
-                }
-
-                val properties = arrayOfNulls<MotionEvent.PointerProperties>(2)
-                val pp1 = MotionEvent.PointerProperties()
-                pp1.id = 0
-                pp1.toolType = MotionEvent.TOOL_TYPE_FINGER
-                val pp2 = MotionEvent.PointerProperties()
-                pp2.id = 1
-                pp2.toolType = MotionEvent.TOOL_TYPE_FINGER
-                properties[0] = pp1
-                properties[1] = pp2
-                val pointerCoords = arrayOfNulls<MotionEvent.PointerCoords>(2)
-                val pc1 = MotionEvent.PointerCoords()
-                val pc2 = MotionEvent.PointerCoords()
-                val now = System.currentTimeMillis()
-                if (now - pinchZoomStartTime < pinchZoomDuration) {
-                    val progress = (now - pinchZoomStartTime).toFloat() / pinchZoomDuration
-                    //step 3, 4
-                    // update the move events
-                    pc1.x = startPoint1.x + (endPoint1.x - startPoint1.x) * progress
-                    pc1.y = startPoint1.y + (endPoint1.y - startPoint1.y) * progress
-                    pc2.x = startPoint2.x + (endPoint2.x - startPoint2.x) * progress
-                    pc2.y = startPoint2.y + (endPoint2.y - startPoint2.y) * progress
-                    pointerCoords[0] = pc1
-                    pointerCoords[1] = pc2
-                    val event = MotionEvent.obtain(
-                        pinchZoomStartTime, now,
-                        MotionEvent.ACTION_MOVE, 2, properties,
-                        pointerCoords, 0, 0, 1f, 1f, 0, 0, 0, 0
-                    )
-                    surface.dispatchTouchEvent(event)
-                    surface.post(pinchZoomRunnable)
-                } else {
-                    //step 5
-                    pc1.x = endPoint1.x
-                    pc1.y = endPoint1.y
-                    pc2.x = endPoint2.x
-                    pc2.y = endPoint2.y
-                    pointerCoords[0] = pc1
-                    pointerCoords[1] = pc2
-                    var event = MotionEvent.obtain(
-                        pinchZoomStartTime, now,
-                        MotionEvent.ACTION_POINTER_2_UP, 2, properties,
-                        pointerCoords, 0, 0, 1f, 1f, 0, 0, 0, 0
-                    )
-                    surface.dispatchTouchEvent(event)
-
-                    // step 6
-                    event = MotionEvent.obtain(
-                        pinchZoomStartTime, now,
-                        MotionEvent.ACTION_UP, 1, properties,
-                        pointerCoords, 0, 0, 1f, 1f, 0, 0, 0, 0
-                    )
-                    surface.dispatchTouchEvent(event)
-                    pinchZoomStartTime = 0
-                }
-            }
-        }
-    }
-
     companion object {
-        private val TAG = CursorDrawerDelegate::class.java.simpleName
-        private const val UNCHANGED = Integer.MIN_VALUE
         private const val CURSOR_DISAPPEAR_TIMEOUT = 5000
-        private const val USE_SCROLL_HACK = true
-        private const val SCROLL_HACK_PADDING = 300
         //100ms more to let underlying view handle long press first
         //idea to let geckoview handle long press first (and receive ContentDelegate.onContextMenu callback)
         //and if it doesn't handle it, then we handle it as long press

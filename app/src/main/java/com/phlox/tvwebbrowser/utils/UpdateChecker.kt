@@ -1,18 +1,21 @@
 package com.phlox.tvwebbrowser.utils
 
+import com.phlox.tvwebbrowser.net.AppProxy
 import android.app.Activity
-import android.app.ProgressDialog
 import android.content.ActivityNotFoundException
 import android.content.Context
 import android.content.Intent
 import android.os.Build
 import android.text.Html
+import android.view.LayoutInflater
 import android.webkit.MimeTypeMap
 import android.widget.TextView
 import android.widget.Toast
+import androidx.annotation.VisibleForTesting
 import androidx.appcompat.app.AlertDialog
 import androidx.core.content.FileProvider
 import com.phlox.tvwebbrowser.R
+import com.phlox.tvwebbrowser.databinding.DialogUpdateDownloadBinding
 import kotlinx.coroutines.*
 import org.json.JSONObject
 import java.io.File
@@ -21,7 +24,11 @@ import java.io.OutputStream
 import java.net.HttpURLConnection
 import java.net.URL
 
-class UpdateChecker(val currentVersionCode: Int) {
+/**
+ * @param variant the variant of the app (`BuildConfig.FLAVOR_webengine`): the WebView and the GeckoView variants are
+ * different apps, so each one updates only from its own APKs
+ */
+class UpdateChecker(val currentVersionCode: Int, val variant: String) {
     var versionCheckResult: UpdateCheckResult? = null
 
     class ChangelogEntry(val versionCode: Int, val versionName: String, val changes: String)
@@ -34,53 +41,62 @@ class UpdateChecker(val currentVersionCode: Int) {
     }
 
     fun check(urlOfVersionFile: String, channelsToCheck: Array<String>) {
-        val urlConnection = URL(urlOfVersionFile).openConnection() as HttpURLConnection
+        val urlConnection = AppProxy.open(URL(urlOfVersionFile)) as HttpURLConnection
         try {
             val content = urlConnection.inputStream.bufferedReader().use { it.readText() }
-            val json = JSONObject(content)
-            val channelsJson = json.getJSONArray("channels")
-            var latestVersionCode = 0
-            var latestVersionName = ""
-            var url = ""
-            var latestVersionChannelName = ""
-            val availableChannels = ArrayList<String>()
-            val currentCPUArch = Build.SUPPORTED_ABIS[0]
-            for (i in 0 until channelsJson.length()) {
-                val channelJson = channelsJson.getJSONObject(i)
-                availableChannels.add(channelJson.getString("name"))
-                if (channelsToCheck.contains(channelJson.getString("name"))) {
-                    val minAPI = if (channelJson.has("minAPI")) channelJson.getInt("minAPI") else 21
-                    if (latestVersionCode < channelJson.getInt("latestVersionCode") &&
-                            minAPI <= Build.VERSION.SDK_INT) {
-                        latestVersionCode = channelJson.getInt("latestVersionCode")
-                        latestVersionName = channelJson.getString("latestVersionName")
-                        url = channelJson.getString("url")
-                        if (channelJson.has("urls")) {
-                            val urls = channelJson.getJSONArray("urls")
-                            for (j in 0 until urls.length()) {
-                                val fileUrl = urls.getString(j)
-                                if (fileUrl.endsWith("$currentCPUArch.apk")) {
-                                    url = fileUrl
-                                    break
-                                }
-                            }
-                        }
-                        latestVersionChannelName = channelJson.getString("name")
-                    }
-                }
-            }
-            val changelogJson = json.getJSONArray("changelog")
-            val changelog = ArrayList<ChangelogEntry>()
-            for (i in 0 until changelogJson.length()) {
-                val versionChangesJson = changelogJson.getJSONObject(i)
-                changelog.add(ChangelogEntry(versionChangesJson.getInt("versionCode"),
-                        versionChangesJson.getString("versionName"),
-                        versionChangesJson.getString("changes")))
-            }
-            versionCheckResult = UpdateCheckResult(latestVersionCode, latestVersionName, latestVersionChannelName, url, changelog, availableChannels.toTypedArray())
+            versionCheckResult = parseVersionFile(content, channelsToCheck, Build.SUPPORTED_ABIS[0], Build.VERSION.SDK_INT)
         } finally {
             urlConnection.disconnect()
         }
+    }
+
+    /**
+     * A channel gives its APK in `url`, the APKs for each ABI in `urls` and the lowest Android version in `minAPI`.
+     * These fields are for [CHANNEL_APKS_VARIANT], also read by the versions that know no variants; the other variants
+     * take them from the object of their name in `variants` of the channel and get no update from a channel without it.
+     */
+    @VisibleForTesting
+    fun parseVersionFile(content: String, channelsToCheck: Array<String>, currentCPUArch: String, sdkInt: Int): UpdateCheckResult {
+        val json = JSONObject(content)
+        val channelsJson = json.getJSONArray("channels")
+        var latestVersionCode = 0
+        var latestVersionName = ""
+        var url = ""
+        var latestVersionChannelName = ""
+        val availableChannels = ArrayList<String>()
+        for (i in 0 until channelsJson.length()) {
+            val channelJson = channelsJson.getJSONObject(i)
+            availableChannels.add(channelJson.getString("name"))
+            if (!channelsToCheck.contains(channelJson.getString("name"))) continue
+            val apksJson = channelJson.optJSONObject("variants")?.optJSONObject(variant)
+                ?: if (variant == CHANNEL_APKS_VARIANT) channelJson else continue
+            val minAPI = apksJson.optInt("minAPI", channelJson.optInt("minAPI", 21))
+            if (latestVersionCode < channelJson.getInt("latestVersionCode") && minAPI <= sdkInt) {
+                latestVersionCode = channelJson.getInt("latestVersionCode")
+                latestVersionName = channelJson.getString("latestVersionName")
+                url = apksJson.getString("url")
+                if (apksJson.has("urls")) {
+                    val urls = apksJson.getJSONArray("urls")
+                    for (j in 0 until urls.length()) {
+                        val fileUrl = urls.getString(j)
+                        if (fileUrl.endsWith("$currentCPUArch.apk")) {
+                            url = fileUrl
+                            break
+                        }
+                    }
+                }
+                latestVersionChannelName = channelJson.getString("name")
+            }
+        }
+        val changelogJson = json.getJSONArray("changelog")
+        val changelog = ArrayList<ChangelogEntry>()
+        for (i in 0 until changelogJson.length()) {
+            val versionChangesJson = changelogJson.getJSONObject(i)
+            changelog.add(ChangelogEntry(versionChangesJson.getInt("versionCode"),
+                    versionChangesJson.getString("versionName"),
+                    versionChangesJson.getString("changes")))
+        }
+        return UpdateCheckResult(latestVersionCode, latestVersionName, latestVersionChannelName, url, changelog, availableChannels.toTypedArray())
     }
 
     fun showUpdateDialog(context: Activity, callback: DialogCallback) {
@@ -110,12 +126,12 @@ class UpdateChecker(val currentVersionCode: Int) {
 
     suspend fun downloadUpdate(context: Activity, modelScope: CoroutineScope) {
         val update = versionCheckResult ?: return
-        val dialog = ProgressDialog(context)
-        dialog.setCancelable(true)
-        dialog.setMessage(context.getString(R.string.downloading_file))
-        dialog.isIndeterminate = false
-        dialog.setProgressStyle(ProgressDialog.STYLE_HORIZONTAL)
-        dialog.show()
+        val vb = DialogUpdateDownloadBinding.inflate(LayoutInflater.from(context))
+        val progressBar = vb.progressBar
+        val dialog = AlertDialog.Builder(context)
+            .setView(vb.root)
+            .setCancelable(true)
+            .show()
         var downloaded = false
         var downloadedFile = Utils.createTempFile(context, UPDATE_APK_FILE_NAME)
         var nextDialogUpdateTime = System.currentTimeMillis()
@@ -126,7 +142,7 @@ class UpdateChecker(val currentVersionCode: Int) {
             var connection: HttpURLConnection? = null
             try {
                 val url = URL(update.url)
-                connection = url.openConnection() as HttpURLConnection
+                connection = AppProxy.open(url) as HttpURLConnection
                 connection.connect()
 
                 if (connection.responseCode != HttpURLConnection.HTTP_OK) {
@@ -140,8 +156,7 @@ class UpdateChecker(val currentVersionCode: Int) {
                 var fileLength = connection.contentLength.toLong()
                 if (fileLength == -1L) {
                     withContext(Dispatchers.Main) {
-                        dialog.isIndeterminate = true
-                        dialog.setProgressStyle(ProgressDialog.STYLE_SPINNER)
+                        progressBar.isIndeterminate = true
                     }
                 }
 
@@ -161,8 +176,7 @@ class UpdateChecker(val currentVersionCode: Int) {
                     }
                     if (fileLength != -1L && System.currentTimeMillis() >= nextDialogUpdateTime) {
                         withContext(Dispatchers.Main) {
-                            val progress = total * 100 / fileLength
-                            dialog.progress = progress.toInt()
+                            progressBar.progress = (total * progressBar.max / fileLength).toInt()
                         }
                         nextDialogUpdateTime += 50
                     }
@@ -210,6 +224,8 @@ class UpdateChecker(val currentVersionCode: Int) {
     }
 
     companion object {
+        /** The variant that has the app id of the versions knowing no variants: the APKs of a channel are its ones */
+        const val CHANNEL_APKS_VARIANT = "geckoExcluded"
         private const val UPDATE_APK_FILE_NAME = "update.apk"
         fun clearTempFilesIfAny(context: Context) {
             var tempFile = File(context.cacheDir, UPDATE_APK_FILE_NAME)

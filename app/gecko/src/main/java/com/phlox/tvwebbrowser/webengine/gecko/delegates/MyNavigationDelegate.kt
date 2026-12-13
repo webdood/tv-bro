@@ -1,25 +1,35 @@
 package com.phlox.tvwebbrowser.webengine.gecko.delegates
 
+import android.net.Uri
+import com.phlox.tvwebbrowser.webengine.gecko.GeckoSiteBlocks
+import com.phlox.tvwebbrowser.webengine.EngineSiteFilter
+import android.os.Handler
+import android.os.Looper
+import android.util.Base64
 import android.util.Log
+import androidx.core.net.toUri
 import com.phlox.tvwebbrowser.AppContext
+import com.phlox.tvwebbrowser.Config
+import com.phlox.tvwebbrowser.webengine.LoadErrorKind
+import com.phlox.tvwebbrowser.webengine.LoadErrorPage
+import com.phlox.tvwebbrowser.webengine.WebEngineFactory
 import com.phlox.tvwebbrowser.webengine.gecko.GeckoWebEngine
-import kotlinx.coroutines.runBlocking
 import org.mozilla.geckoview.AllowOrDeny
 import org.mozilla.geckoview.GeckoResult
 import org.mozilla.geckoview.GeckoSession
 import org.mozilla.geckoview.WebRequestError
-import java.io.BufferedReader
 
 class MyNavigationDelegate(private val webEngine: GeckoWebEngine) : GeckoSession.NavigationDelegate {
     companion object {
         val TAG: String = MyNavigationDelegate::class.java.simpleName
-        const val ERROR_TEMPLATE_FILE = "pages/error.html"
     }
 
+    private val handler = Handler(Looper.getMainLooper())
     var canGoBack = false
     var canGoForward = false
     var locationURL: String? = null
-    private var errorTemplate: String? = null
+    /** A redirect was started again in the view of its host; until a page commits, no other is */
+    private var redirectRestarted = false
 
     override fun onCanGoBack(session: GeckoSession, canGoBack: Boolean) {
         this.canGoBack = canGoBack
@@ -36,8 +46,13 @@ class MyNavigationDelegate(private val webEngine: GeckoWebEngine) : GeckoSession
         hasUserGesture: Boolean
     ) {
         Log.d(TAG, "onLocationChange: $url")
-        locationURL = url
-        webEngine.tab.url = url ?: ""
+        redirectRestarted = false
+        if (url != null && url.startsWith(Config.HOME_PAGE_URL) && webEngine.loadLocalHomePage(replace = true)) {
+            return
+        }
+        val appUrl = url?.let { GeckoWebEngine.toAppUrl(it) }
+        locationURL = appUrl
+        webEngine.tab.url = appUrl ?: ""
     }
 
     override fun onLoadRequest(session: GeckoSession, request: GeckoSession.NavigationDelegate.LoadRequest
@@ -56,8 +71,71 @@ class MyNavigationDelegate(private val webEngine: GeckoWebEngine) : GeckoSession
 
         val callback = webEngine.callback ?: return GeckoResult.deny()
 
+        //Ask a parent of the block page of the site filter
+        EngineSiteFilter.askedUrl(Uri.parse(request.uri))?.let { asked ->
+            callback.onAskToAllowSite(asked)
+            return GeckoResult.deny()
+        }
+
+        //a page the site filter blocks shows the block page in its place (also after a redirect)
+        val siteFilter = WebEngineFactory.siteFilter
+        if (siteFilter != null && siteFilter.active && isWebUrl(request.uri) &&
+            request.target == GeckoSession.NavigationDelegate.TARGET_WINDOW_CURRENT) {
+            siteFilter.check(Uri.parse(request.uri), true, null)?.let { block ->
+                handler.post { webEngine.showSiteBlockPage(request.uri, block, replace = request.isRedirect) }
+                return GeckoResult.deny()
+            }
+        }
+
+        //the home page, a page of the app's extension
+        if (GeckoWebEngine.isLocalHomePage(request.uri)) {
+            return GeckoResult.allow()
+        }
+        if (request.uri.startsWith(Config.HOME_PAGE_URL) && webEngine.loadLocalHomePage(replace = false)) {
+            return GeckoResult.deny()
+        }
+
+        //the first web page of a window opened at about:blank
+        val opener = webEngine.popupOpener
+        if (opener != null && isWebUrl(request.uri)) {
+            webEngine.popupOpener = null
+            if (shouldBlockPopup(request.uri, opener)) {
+                //not while GeckoView asks: the tab and its session close
+                handler.post { webEngine.callback?.onPopupPageBlocked() }
+                return GeckoResult.deny()
+            }
+        }
+
         if (callback.shouldOverrideUrlLoading(request.uri)) {
             return GeckoResult.deny()
+        }
+
+        //the page takes the tab away (a script, a link, a redirect), not a load of the app
+        if (!request.isDirectNavigation && request.target == GeckoSession.NavigationDelegate.TARGET_WINDOW_CURRENT &&
+            isWebUrl(request.uri) && WebEngineFactory.adBlocker?.shouldCancelNavigation(request.uri.toUri(),
+                webEngine.url?.takeIf { isWebUrl(it) }?.toUri()) == true) {
+            Log.d(TAG, "Cancelled navigation to an ad: ${request.uri}")
+            callback.onBlockedAd(request.uri)
+            return GeckoResult.deny()
+        }
+
+        //the page of another site may need another view: the settings of the session change before the
+        //load goes on (it is not started again, which would turn a POST into a GET). A redirect keeps the
+        //headers of the request it follows, the User-Agent too, so it starts again, once: hosts redirecting
+        //to each other by the view must not do it forever (the browser core then loads the page again once)
+        if (request.uri.startsWith("http:") || request.uri.startsWith("https:")) {
+            val view = callback.siteViewOf(request.uri)
+            if (view != webEngine.view) {
+                if (!request.isRedirect) {
+                    webEngine.view = view
+                } else if (!redirectRestarted) {
+                    redirectRestarted = true
+                    webEngine.view = view
+                    session.loadUri(request.uri)
+                    return GeckoResult.deny()
+                }
+            }
+            webEngine.onPageZoomOf(request.uri)
         }
 
         return GeckoResult.allow()
@@ -88,13 +166,27 @@ class MyNavigationDelegate(private val webEngine: GeckoWebEngine) : GeckoSession
             callback.onBlockedDialog(true)
             return null
         }
-        val engine = webEngine.callback?.onOpenInNewTabRequested(uri, false)
-        return if (engine == null) {
-            null
-        } else {
-            GeckoResult.fromValue((engine as GeckoWebEngine).session)
+        val opener = webEngine.url
+        if (isWebUrl(uri) && shouldBlockPopup(uri, opener)) {
+            callback.onBlockedDialog(true)
+            return null
         }
+        //a window of a site the site filter blocks: a tab that loads it as the app does, so it shows the block page
+        val siteFilter = WebEngineFactory.siteFilter
+        if (siteFilter != null && siteFilter.active && isWebUrl(uri) && siteFilter.check(Uri.parse(uri), true, null) != null) {
+            callback.onOpenInNewTabRequested(uri, true)
+            return null
+        }
+        val engine = webEngine.callback?.onOpenInNewTabRequested(uri, false) as GeckoWebEngine? ?: return null
+        //a window opened at about:blank gets its address later
+        if (!isWebUrl(uri)) engine.popupOpener = opener ?: ""
+        return GeckoResult.fromValue(engine.session)
     }
+
+    private fun isWebUrl(url: String) = url.startsWith("http:") || url.startsWith("https:")
+
+    private fun shouldBlockPopup(url: String, opener: String?): Boolean =
+        WebEngineFactory.adBlocker?.shouldBlockPopup(url.toUri(), opener?.takeIf { it.isNotEmpty() }?.toUri()) == true
 
     override fun onLoadError(
         session: GeckoSession, uri: String?, error: WebRequestError
@@ -103,11 +195,16 @@ class MyNavigationDelegate(private val webEngine: GeckoWebEngine) : GeckoSession
             "onLoadError=" + uri + " error category=" + error.category + " error=" + error.code
         )
 
+        val kind = GeckoLoadErrors.kind(error.category, error.code)
+        //the site button and the site settings tell that the connection is not secure
+        if (kind == LoadErrorKind.INSECURE) {
+            webEngine.callback?.onPageCertificateError(uri)
+        }
+        val errorCode = categoryToString(error.category).removePrefix("ERROR_CATEGORY_") + " : " +
+                errorToString(error.code)
+        val page = LoadErrorPage.create(AppContext.get(), kind, uri, errorCode)
         return GeckoResult.fromValue(
-            "data:text/html," + createErrorPage(
-                error.category,
-                error.code
-            )
+            "data:text/html;charset=utf-8;base64," + Base64.encodeToString(page.toByteArray(), Base64.NO_WRAP)
         )
     }
 
@@ -155,35 +252,6 @@ class MyNavigationDelegate(private val webEngine: GeckoWebEngine) : GeckoSession
             WebRequestError.ERROR_HTTPS_ONLY -> "ERROR_HTTPS_ONLY"
             WebRequestError.ERROR_BAD_HSTS_CERT -> "ERROR_BAD_HSTS_CERT"
             else -> "UNKNOWN"
-        }
-    }
-
-    private fun createErrorPage(category: Int, error: Int): String {
-        return createErrorPage(
-            categoryToString(category) + " : " + errorToString(error)
-        )
-    }
-
-    private fun createErrorPage(error: String): String {
-        val template = readErrorTemplate() ?: "\$ERROR"
-        return template.replace("\$ERROR", error)
-    }
-
-    private fun readErrorTemplate(): String? {
-        var errorTemplate = this.errorTemplate
-
-        if (errorTemplate != null) return errorTemplate
-
-        return try {
-            errorTemplate = AppContext.get().resources.assets
-                .open(ERROR_TEMPLATE_FILE)
-                .bufferedReader()
-                .use(BufferedReader::readText)
-            this.errorTemplate = errorTemplate
-            errorTemplate
-        } catch (e: Exception) {
-            Log.d(TAG, "Failed to open error page template", e)
-            null
         }
     }
 }

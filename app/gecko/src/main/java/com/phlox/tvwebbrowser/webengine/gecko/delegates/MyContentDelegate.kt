@@ -2,8 +2,7 @@ package com.phlox.tvwebbrowser.webengine.gecko.delegates
 
 import android.util.Log
 import android.view.PointerIcon
-import com.phlox.tvwebbrowser.model.Download
-import com.phlox.tvwebbrowser.utils.DownloadUtils
+import com.phlox.tvwebbrowser.webengine.DownloadRequest
 import com.phlox.tvwebbrowser.webengine.gecko.GeckoViewWithVirtualCursor
 import com.phlox.tvwebbrowser.webengine.gecko.GeckoWebEngine
 import com.phlox.tvwebbrowser.webengine.gecko.R
@@ -38,6 +37,7 @@ class MyContentDelegate(private val webEngine: GeckoWebEngine): GeckoSession.Con
     }
 
     override fun onFullScreen(session: GeckoSession, fullScreen: Boolean) {
+        webEngine.mediaSessionDelegate.pageFullscreen = fullScreen
         if (fullScreen) {
             webEngine.callback?.onPrepareForFullscreen()
         } else {
@@ -71,6 +71,10 @@ class MyContentDelegate(private val webEngine: GeckoWebEngine): GeckoSession.Con
                     + element.srcUri
         )
         val webView = webEngine.getView() as? GeckoViewWithVirtualCursor ?: return
+        //a touch is where the screen coordinates (CSS pixels) say, the cursor is where it is drawn
+        val density = webView.resources.displayMetrics.density
+        val x = if (webView.virtualCursorMode) webView.cursorDrawerDelegate.cursorPosition.x.toInt() else (screenX * density).toInt()
+        val y = if (webView.virtualCursorMode) webView.cursorDrawerDelegate.cursorPosition.y.toInt() else (screenY * density).toInt()
         webEngine.callback?.onContextMenu(
             webView.cursorDrawerDelegate,
             element.baseUri,
@@ -78,9 +82,9 @@ class MyContentDelegate(private val webEngine: GeckoWebEngine): GeckoSession.Con
             element.srcUri,
             element.title,
             element.altText,
-            element.textContent,
-            webView.cursorDrawerDelegate.cursorPosition.x.toInt(),
-            webView.cursorDrawerDelegate.cursorPosition.y.toInt()
+            element.linkText,
+            x,
+            y
         )
     }
 
@@ -95,39 +99,28 @@ class MyContentDelegate(private val webEngine: GeckoWebEngine): GeckoSession.Con
         val contentDisposition = response.headers["content-disposition"]
         val mimetype = response.headers["content-type"]
         val contentLength = response.headers["content-length"]?.toLongOrNull() ?: 0
-        webEngine.callback?.onDownloadRequested(
-            response.uri,
-            webEngine.url ?: "",
-            null,
-            webEngine.userAgentString,
-            mimetype,
-            Download.OperationAfterDownload.NOP,
-            null,
-            response.body,
-            contentLength,
-            contentDisposition
-        )
+        webEngine.callback?.onDownloadRequested(DownloadRequest(
+            url = response.uri,
+            referer = webEngine.url ?: "",
+            userAgent = webEngine.userAgentString,
+            mimeType = mimetype,
+            contentDisposition = contentDisposition,
+            size = contentLength,
+            stream = response.body,
+            acceptsRanges = response.headers["accept-ranges"]?.trim().equals("bytes", ignoreCase = true),
+            etag = response.headers["etag"],
+            lastModified = response.headers["last-modified"]
+        ))
     }
 
     override fun onCrash(session: GeckoSession) {
-        Log.e(TAG, "Crashed, reopening session")
-        session.open(GeckoWebEngine.runtime)
+        Log.e(TAG, "Content process crashed")
+        webEngine.onContentProcessLost(session)
     }
 
     override fun onKill(session: GeckoSession) {
-        if (webEngine.session != session || !webEngine.tab.selected) {
-            Log.w(TAG, "Background session killed")
-            return
-        }
-
-        Log.e(TAG, "Current session killed, reopening")
-
-        webEngine.session.open(GeckoWebEngine.runtime)
-        webEngine.progressDelegate.sessionState?.let {
-            webEngine.session.restoreState(it)
-        } ?: run {
-            webEngine.url?.let { webEngine.session.loadUri(it) }
-        }
+        Log.e(TAG, "Content process killed")
+        webEngine.onContentProcessLost(session)
     }
 
     override fun onFirstComposite(session: GeckoSession) {
@@ -163,9 +156,9 @@ class MyContentDelegate(private val webEngine: GeckoWebEngine): GeckoSession.Con
                 activeAlert = true
                 prompt.onSlowScriptPrompt(geckoSession, activity.getString(R.string.slow_script), result)
             }
-            return result.then<SlowScriptResponse?> { value: SlowScriptResponse? ->
+            return result.then { value: SlowScriptResponse? ->
                 activeAlert = false
-                GeckoResult.fromValue<SlowScriptResponse?>(value)
+                GeckoResult.fromValue(value)
             }
         }
         return null
@@ -175,11 +168,7 @@ class MyContentDelegate(private val webEngine: GeckoWebEngine): GeckoSession.Con
         super.onShowDynamicToolbar(geckoSession)
     }
 
-    override fun onCookieBannerDetected(session: GeckoSession) {
-        super.onCookieBannerDetected(session)
-    }
-
-    override fun onCookieBannerHandled(session: GeckoSession) {
-        super.onCookieBannerHandled(session)
+    override fun onHideDynamicToolbar(geckoSession: GeckoSession) {
+        super.onHideDynamicToolbar(geckoSession)
     }
 }
